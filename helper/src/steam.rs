@@ -24,6 +24,8 @@ use windows::core::{HSTRING, PWSTR, w};
 
 /// Wallpaper Engine on Steam.
 const APP_ID: &str = "431960";
+/// The program of Wallpaper Engine's own window.
+pub const WINDOW: &str = "wallpaperui.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -111,13 +113,14 @@ fn registry_number(root: HKEY, key: &str, value: &str) -> Option<u32> {
     result.is_ok().then_some(out)
 }
 
-/// Steam is open and signed in, as far as it says.
+/// Steam is open and signed in. What it notes down stays there when it is cut
+/// short, so its process is looked up too.
 pub fn is_signed_in() -> bool {
-    let set = |value| {
+    let read = |value| {
         let key = r"Software\Valve\Steam\ActiveProcess";
-        registry_number(HKEY_CURRENT_USER, key, value).is_some_and(|n| n != 0)
+        registry_number(HKEY_CURRENT_USER, key, value).filter(|n| *n != 0)
     };
-    set("pid") && set("ActiveUser")
+    read("ActiveUser").is_some() && read("pid").is_some_and(|pid| is_process(pid, "steam.exe"))
 }
 
 /// Splits a `"key"  "value"` line of Valve's VDF format. A line with only a
@@ -192,8 +195,8 @@ pub enum ControlError {
     Failed,
 }
 
-/// Runs `check` on the path of every process named like Wallpaper Engine.
-fn find_process(check: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+/// The first process with one of these names whose path passes `check`.
+fn find_process(names: &[&str], check: impl Fn(&Path) -> bool) -> Option<(u32, PathBuf)> {
     // SAFETY: `entry.dwSize` is set as the API asks, the buffers outlive the
     // calls, and both kinds of handle are closed.
     unsafe {
@@ -207,14 +210,23 @@ fn find_process(check: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         while more && found.is_none() {
             let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-            if name == "wallpaper64.exe" || name == "wallpaper32.exe" {
-                found = process_path(entry.th32ProcessID).filter(|p| check(p));
+            if names.contains(&name.as_str()) {
+                let id = entry.th32ProcessID;
+                found = process_path(id).filter(|p| check(p)).map(|p| (id, p));
             }
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
         found
     }
+}
+
+/// Whether this process still runs, and is that program.
+pub fn is_process(pid: u32, name: &str) -> bool {
+    // SAFETY: it has no requirements of its own.
+    let path = unsafe { process_path(pid) };
+    let file = path.as_deref().and_then(Path::file_name);
+    file.is_some_and(|f| f.eq_ignore_ascii_case(name))
 }
 
 unsafe fn process_path(pid: u32) -> Option<PathBuf> {
@@ -240,7 +252,18 @@ impl Engine {
     /// The exe of this copy, when it is running.
     fn running_exe(&self) -> Option<PathBuf> {
         let dir = self.dir.canonicalize().ok()?;
-        find_process(|exe| exe.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&dir))
+        let here =
+            |exe: &Path| exe.parent().and_then(|p| p.canonicalize().ok()) == Some(dir.clone());
+        find_process(&["wallpaper64.exe", "wallpaper32.exe"], here).map(|(_, exe)| exe)
+    }
+
+    /// The process of its window, when that is open. It asks Steam for the
+    /// favorites when it opens, and not again.
+    pub fn window(&self) -> Option<u32> {
+        let dir = self.dir.join("bin").canonicalize().ok()?;
+        let here =
+            |exe: &Path| exe.parent().and_then(|p| p.canonicalize().ok()) == Some(dir.clone());
+        find_process(&[WINDOW], here).map(|(id, _)| id)
     }
 
     pub fn is_running(&self) -> bool {
@@ -422,6 +445,15 @@ mod tests {
         let acf = "\"WorkshopItemsInstalled\"\n{\n\"5\"\n{\n\"size\"\t\t\"12\"\n}\n}\n\"WorkshopItemDetails\"\n{\n\"6\"\n{\n\"size\" \"9\"\n}\n}";
         assert_eq!(parse_sizes(acf), HashMap::from([(5, 12)]));
         assert!(parse_sizes("garbage").is_empty());
+    }
+
+    #[test]
+    fn tells_a_running_program_from_a_reused_number() {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        assert!(is_process(std::process::id(), name));
+        assert!(!is_process(std::process::id(), "steam.exe"));
+        assert!(!is_process(0, name));
     }
 
     #[test]

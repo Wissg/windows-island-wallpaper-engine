@@ -42,6 +42,12 @@ pub struct SteamState {
     tried: u64,
     /// A notice key, when the last try failed.
     pub error: Option<String>,
+    /// Wallpaper Engine's window was open (this process) when Steam got a
+    /// change, so it doesn't show it yet.
+    pub window: Option<u32>,
+    /// This run changed something on Steam.
+    #[serde(skip)]
+    pub sent: bool,
 }
 
 impl SteamState {
@@ -98,8 +104,13 @@ impl SteamState {
         while let Some(&(id, on)) = self.waiting.first() {
             if self.known.contains(&id) != on {
                 match steam.set_favorite(id, on) {
-                    Ok(()) if on => self.known.push(id),
-                    Ok(()) => self.known.retain(|k| *k != id),
+                    Ok(()) => {
+                        self.sent = true;
+                        self.known.retain(|k| *k != id);
+                        if on {
+                            self.known.push(id);
+                        }
+                    }
                     // Not this one (it may be gone from the Workshop): asking
                     // again won't help, and must not hold up the others.
                     Err("steamRefused") => refused = Err("steamRefused"),
@@ -220,6 +231,10 @@ mod tests {
         state.sync(&mut here, 2, || Ok(&steam)).unwrap();
         assert_eq!((ids(&here), sorted(&steam)), (vec![3, 4, 5], vec![3, 4, 5]));
         assert_eq!(state.waiting(), 0);
+        assert!(state.sent);
+        state.sent = false;
+        state.sync(&mut here, 3, || Ok(&steam)).unwrap();
+        assert!(!state.sent, "nothing new");
     }
 
     #[test]

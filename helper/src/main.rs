@@ -118,6 +118,9 @@ impl Desktop for Windows {
         let engine = self.engine.as_ref();
         engine.is_some_and(|e| steam::open_folder(&e.item_dir(id)))
     }
+    fn signed_in(&self) -> bool {
+        steam::is_signed_in()
+    }
     fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str> {
         let engine = self.engine.as_ref().ok_or("steamLibrary")?;
         steamworks::Session::open(&engine.steamworks())?.unsubscribe(id)
@@ -222,6 +225,9 @@ fn run(args: &Args) -> std::io::Result<()> {
         let (now, steam) = (core.now, &mut core.saved.steam);
         // What went wrong is in the state.
         let _ = steam.sync(&mut core.favorites, now, open);
+        if steam.sent {
+            steam.window = desktop.engine.as_ref().and_then(Engine::window);
+        }
     }
 
     let current = core.current().filter(|_| !core.here().external);
@@ -280,6 +286,9 @@ fn run(args: &Args) -> std::io::Result<()> {
 
     let (played, total) = core.progress();
     let steam = &core.saved.steam;
+    let stale_window = steam
+        .window
+        .is_some_and(|pid| steam::is_process(pid, steam::WINDOW));
     let signed_in = steam::is_signed_in();
     let known = current.and_then(|id| core.library.get(id));
     let status = json!({
@@ -338,6 +347,10 @@ fn run(args: &Args) -> std::io::Result<()> {
             "synced": steam.synced,
             "waiting": steam.waiting(),
             "error": steam.error,
+            // Wallpaper Engine's window has to be opened again to show it.
+            "reopen": stale_window,
+            // The plugin then sends the `commit` command.
+            "retry": core.can_retry(signed_in),
         },
         "favorites": lists["favorites"],
         "removed": lists["removed"],

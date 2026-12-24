@@ -19,6 +19,8 @@ const REMOVE_GAP: u64 = 1_500;
 /// How long an undo is offered again after the island was closed halfway.
 const REARM: u64 = 60_000;
 const MAX_FAILURES: u32 = 3;
+/// Before asking Steam again for an unsubscribe it didn't answer.
+const RETRY: u64 = 5 * 60_000;
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -35,9 +37,9 @@ pub enum Mode {
 #[serde(rename_all = "lowercase")]
 pub enum Method {
     /// Opens the item's page in Steam; the user unsubscribes there.
-    #[default]
     Page,
-    /// Asks the running Steam client (see `steamworks`).
+    /// Asks the running Steam client, like Wallpaper Engine does.
+    #[default]
     Silent,
 }
 
@@ -88,7 +90,7 @@ impl Default for Options {
             include: String::new(),
             exclude: String::new(),
             fullscreen: true,
-            unsubscribe: Method::Page,
+            unsubscribe: Method::Silent,
             undo: 8,
             steam_favorites: true,
             folder: String::new(),
@@ -120,6 +122,8 @@ impl Options {
 pub enum RemovalStatus {
     /// Can still be undone.
     Pending,
+    /// Goes on by itself once Steam is open.
+    Waiting,
     /// Steam is being asked. Seen later, it means that was cut short.
     Removing,
     Unsubscribed,
@@ -184,6 +188,8 @@ pub struct Saved {
     /// When `thumbs.json` last changed.
     pub thumbs: u64,
     pub steam: SteamState,
+    /// When an unsubscribe last failed although Steam was open.
+    pub unsubscribe_failed: u64,
     /// The last few requests carried out, newest first.
     pub requests: Vec<String>,
 }
@@ -299,6 +305,8 @@ pub trait Desktop {
     fn fullscreen(&self) -> bool;
     fn open_page(&mut self, id: u64);
     fn open_folder(&mut self, id: u64) -> bool;
+    /// Steam is open.
+    fn signed_in(&self) -> bool;
     fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str>;
 }
 
@@ -373,6 +381,18 @@ impl Core {
         self.removed.iter().filter(waiting)
     }
 
+    /// Unsubscribes that waited for Steam can go on now.
+    pub fn can_retry(&self, signed_in: bool) -> bool {
+        signed_in
+            && self.now >= self.saved.unsubscribe_failed + RETRY
+            && self.waiting().next().is_some()
+    }
+
+    fn waiting(&self) -> impl Iterator<Item = &Removed> {
+        let waiting = |r: &&Removed| r.status == RemovalStatus::Waiting;
+        self.removed.iter().filter(waiting)
+    }
+
     /// The wallpapers that take the most room, largest first.
     pub fn largest(&self, count: usize) -> Vec<&Wallpaper> {
         let listed =
@@ -434,7 +454,10 @@ impl Core {
     /// Steam's own list was read: an unsubscribe on the item's page worked.
     pub fn reconcile(&mut self, subscribed: &HashSet<u64>) {
         for r in &mut self.removed {
-            let asked = matches!(r.status, RemovalStatus::PageOpened | RemovalStatus::Failed);
+            let asked = matches!(
+                r.status,
+                RemovalStatus::PageOpened | RemovalStatus::Failed | RemovalStatus::Waiting
+            );
             if asked && !subscribed.contains(&r.id) {
                 r.status = RemovalStatus::Unsubscribed;
             }
@@ -462,7 +485,7 @@ impl Core {
                         // Offer it again rather than unsubscribing from
                         // something the user may never have seen a message about.
                         RemovalStatus::Pending => r.deadline = self.now + REARM,
-                        RemovalStatus::Removing => r.status = RemovalStatus::Failed,
+                        RemovalStatus::Removing => r.status = RemovalStatus::Waiting,
                         _ => {}
                     }
                 }
@@ -594,8 +617,12 @@ impl Core {
             }
             Command::Commit => {
                 let now = self.now;
-                let due = self.pending().filter(|r| r.deadline <= now).map(|r| r.id);
-                for id in due.collect::<Vec<_>>() {
+                let due = self.pending().filter(|r| r.deadline <= now);
+                let mut due: Vec<u64> = due.map(|r| r.id).collect();
+                if self.can_retry(desktop.signed_in()) {
+                    due.extend(self.waiting().map(|r| r.id));
+                }
+                for id in due {
                     self.finalize(id, desktop);
                 }
             }
@@ -721,6 +748,15 @@ impl Core {
                     self.say("unsubscribed", false);
                     RemovalStatus::Unsubscribed
                 }
+                Err("steamOffline") => {
+                    self.say("steamWaiting", true);
+                    RemovalStatus::Waiting
+                }
+                Err("steamTimeout") => {
+                    self.saved.unsubscribe_failed = self.now;
+                    self.say("steamTimeout", true);
+                    RemovalStatus::Waiting
+                }
                 Err(key) => {
                     self.say(key, true);
                     RemovalStatus::Failed
@@ -781,6 +817,9 @@ mod tests {
         fn open_folder(&mut self, id: u64) -> bool {
             self.calls.push(format!("folder {id}"));
             !self.broken.contains(&id)
+        }
+        fn signed_in(&self) -> bool {
+            self.steam_error != Some("steamOffline")
         }
         fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str> {
             self.calls.push(format!("unsubscribe {id}"));
@@ -889,6 +928,16 @@ mod tests {
         c.now += 60_000;
         d.steam_error = Some("steamOffline");
         c.run(Command::Commit, &mut d);
+        assert_eq!(c.removed[0].status, RemovalStatus::Waiting);
+        let asked = d.calls.len();
+        c.run(Command::Commit, &mut d);
+        assert_eq!(d.calls.len(), asked, "not while Steam is closed");
+        d.steam_error = Some("steamTimeout");
+        c.run(Command::Commit, &mut d);
+        assert!(!c.can_retry(true), "not again right away");
+        c.now += RETRY;
+        d.steam_error = Some("steamRefused");
+        c.run(Command::Commit, &mut d);
         assert_eq!(c.removed[0].status, RemovalStatus::Failed);
         d.steam_error = None;
         c.run(Command::Retry(first), &mut d);
@@ -902,6 +951,7 @@ mod tests {
     #[test]
     fn the_page_method_never_talks_to_steam_itself() {
         let (mut c, mut d) = (core(3), Fake::default());
+        c.options.unsubscribe = Method::Page;
         c.run(Command::Skip, &mut d);
         let id = c.current().unwrap();
         c.run(Command::Unsubscribe, &mut d);

@@ -1,7 +1,7 @@
 {
 	"$schema": "https://raw.githubusercontent.com/HeyyCzer/windows-island/main/packages/plugin-sdk/plugin.schema.json",
 	"id": "wallpaper-engine",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"sdk": "1.2",
 	"name": "meta.name",
 	"description": "meta.description",
@@ -103,10 +103,10 @@
 			"type": "select",
 			"label": "settings.unsubscribe",
 			"description": "settings.unsubscribeDesc",
-			"default": "page",
+			"default": "silent",
 			"options": [
-				{ "value": "page", "label": "unsubscribe.page" },
-				{ "value": "silent", "label": "unsubscribe.silent" }
+				{ "value": "silent", "label": "unsubscribe.silent" },
+				{ "value": "page", "label": "unsubscribe.page" }
 			]
 		},
 		{

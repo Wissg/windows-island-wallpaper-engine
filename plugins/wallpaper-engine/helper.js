@@ -7,7 +7,7 @@ const TIMEOUT = 40_000;
 /** Commands that came after the first helper. The plugin updates by itself, the helper doesn't. */
 const SINCE = { locate: "0.2.0", favorites: "0.3.0", thumbs: "0.3.0", discreet: "0.3.0", screen: "0.3.0", remove: "0.3.0" };
 /** The helper this plugin was made with: an older one works, but should be updated. */
-export const HELPER = "0.3.0";
+export const HELPER = "0.3.1";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();
@@ -29,6 +29,8 @@ export function run(command) {
 			await share({ status, error: null });
 			// Favorites changed here, or it's time to look for changes on Steam.
 			if (status.steam?.due && command !== "favorites") void run("favorites");
+			// Unsubscribes that waited for Steam to open.
+			if (status.steam?.retry && command !== "commit") void run("commit");
 			return status;
 		} catch (e) {
 			console.warn("[wallpaper-engine]", e);

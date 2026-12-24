@@ -195,7 +195,9 @@ function renderSteam(steam) {
 		? t("panel.steamClosed")
 		: steam.error
 			? t(`notice.${steam.error}`)
-			: t(steam.synced && !steam.waiting ? "panel.steamSynced" : "panel.steamWaiting");
+			: steam.reopen
+				? t("panel.steamReopen")
+				: t(steam.synced && !steam.waiting ? "panel.steamSynced" : "panel.steamWaiting");
 	$("steam").title = $("steam").textContent;
 }
 
@@ -267,7 +269,8 @@ function renderPlayer(status) {
 	const update = !pending && !!status && older(status.version, HELPER) && (!notice || notice.key === "outdated");
 	$("update").hidden = !update;
 	$("update").textContent = t("action.update");
-	$("message").hidden = !pending && !notice && !update;
+	const reopen = !pending && !update && !notice && !!status?.steam?.reopen;
+	$("message").hidden = !pending && !notice && !update && !reopen;
 	$("message").className = !pending && !update && notice?.error ? "error" : "";
 	$("message-text").textContent = pending
 		? t("panel.pending", { title: pending.title })
@@ -275,7 +278,10 @@ function renderPlayer(status) {
 			? t("panel.update")
 			: notice
 				? t(`notice.${notice.key}`)
-				: "";
+				: reopen
+					? t("panel.steamReopen")
+					: "";
+	$("message-text").title = $("message-text").textContent;
 	$("undo").hidden = !pending;
 	$("undo").textContent = t("action.undo");
 	void picture(current?.id ?? null);
@@ -318,7 +324,7 @@ function renderList(status) {
 			} else {
 				add("span", item.title, "name");
 				add("span", t(`status.${item.status}`), "island-dim");
-				if (item.status === "failed" || item.status === "pageOpened") {
+				if (["failed", "pageOpened", "waiting"].includes(item.status)) {
 					add("button", t("action.retry"), "", () => press(`retry:${item.id}`));
 				}
 				if (item.status !== "pending") add("button", t("action.allow"), "", () => press(`allow:${item.id}`));
