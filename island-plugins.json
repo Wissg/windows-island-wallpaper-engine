@@ -3,7 +3,7 @@
 	"plugins": [
 		{
 			"id": "wallpaper-engine",
-			"version": "0.1.0",
+			"version": "0.2.0",
 			"sdk": "1.2",
 			"name": {
 				"en": "Wallpaper Engine"
@@ -20,8 +20,8 @@
 				"fs:read:$LOCALAPPDATA/WallpaperIsland/preview.txt",
 				"open-url"
 			],
-			"package": "packages/wallpaper-engine-0.1.0.zip",
-			"sha256": "a6141ce022847c9d010d521c130a00a4d9a700b1de5eda617dfe0733454330c8"
+			"package": "packages/wallpaper-engine-0.2.0.zip",
+			"sha256": "15413bc623fa3fcf474a1c5bf0172fd08a165d4448375b7f32ea33eea121b662"
 		}
 	]
 }

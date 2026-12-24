@@ -170,6 +170,8 @@ pub enum Command {
     Favorite,
     Mute,
     Icons,
+    /// Opens the wallpaper's folder in File Explorer.
+    Locate,
     Unsubscribe,
     Undo,
     /// Carries out the unsubscribes whose undo time is over.
@@ -195,6 +197,7 @@ impl Command {
             "favorite" => Self::Favorite,
             "mute" => Self::Mute,
             "icons" => Self::Icons,
+            "locate" => Self::Locate,
             "unsubscribe" => Self::Unsubscribe,
             "undo" => Self::Undo,
             "commit" => Self::Commit,
@@ -230,6 +233,7 @@ pub trait Desktop {
     fn start_engine(&mut self);
     fn fullscreen(&self) -> bool;
     fn open_page(&mut self, id: u64);
+    fn open_folder(&mut self, id: u64) -> bool;
     fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str>;
 }
 
@@ -428,6 +432,12 @@ impl Core {
                     self.say("engineStopped", true);
                 }
             }
+            Command::Locate => {
+                let Some(id) = self.on_screen() else { return };
+                if !desktop.open_folder(id) {
+                    self.say("folderMissing", true);
+                }
+            }
             Command::Unsubscribe => self.remove_current(desktop),
             Command::Undo => {
                 let last = self.pending().max_by_key(|r| r.at).map(|r| r.id);
@@ -590,6 +600,10 @@ mod tests {
         fn open_page(&mut self, id: u64) {
             self.calls.push(format!("page {id}"));
         }
+        fn open_folder(&mut self, id: u64) -> bool {
+            self.calls.push(format!("folder {id}"));
+            !self.broken.contains(&id)
+        }
         fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str> {
             self.calls.push(format!("unsubscribe {id}"));
             self.steam_error.map_or(Ok(()), Err)
@@ -734,6 +748,25 @@ mod tests {
         c.run(Command::Unsubscribe, &mut d);
         assert_eq!(c.notice.unwrap().key, "notWorkshop");
         assert!(c.removed.is_empty());
+    }
+
+    #[test]
+    fn locates_the_wallpaper_on_screen() {
+        let (mut c, mut d) = (core(3), Fake::default());
+        c.run(Command::Locate, &mut d);
+        assert_eq!(c.notice.unwrap().key, "notWorkshop");
+        c.run(Command::Skip, &mut d);
+        let id = c.current().unwrap();
+        c.notice = None;
+        c.run(Command::Locate, &mut d);
+        assert_eq!(d.calls.last(), Some(&format!("folder {id}")));
+        assert!(c.notice.is_none());
+        d.broken.push(id);
+        c.run(Command::Locate, &mut d);
+        assert_eq!(c.notice.unwrap().key, "folderMissing");
+        c.library_ok = false;
+        c.run(Command::Locate, &mut d);
+        assert_eq!(c.notice.unwrap().key, "libraryMissing");
     }
 
     #[test]

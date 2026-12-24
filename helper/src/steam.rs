@@ -323,6 +323,27 @@ fn open_url(url: &str) {
     }
 }
 
+/// Shows a folder in File Explorer. The `explore` verb only takes folders, so
+/// nothing in there can be run by it.
+pub fn open_folder(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    // SAFETY: the strings outlive the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("explore"),
+            &HSTRING::from(dir),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // Values above 32 mean success.
+    result.0 as usize > 32
+}
+
 pub fn open_item_page(id: u64) {
     open_url(&format!("steam://url/CommunityFilePage/{id}"));
 }

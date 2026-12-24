@@ -5,7 +5,7 @@ A plugin for [Island for Windows](https://github.com/HeyyCzer/windows-island) th
 - **Timer**: a new wallpaper every 1 to 120 minutes (5 by default), with a countdown, pause, next and previous.
 - **Shuffle without repeats**: everything plays once before anything comes back, also across restarts.
 - **Favorites**: play everything, only favorites, or everything with favorites more often.
-- **Keep** a wallpaper on screen, **mute** wallpapers, **hide desktop icons**.
+- **Keep** a wallpaper on screen, **mute** wallpapers, **hide desktop icons**, **open its folder** in File Explorer.
 - **Unsubscribe** with an undo. A removed wallpaper never plays again.
 - **Filters**: type, age rating, tags, monitor.
 - **Shortcuts** for every action, all changeable in the island's settings.
@@ -41,7 +41,7 @@ To remove it, remove the plugin in the island and delete `%LOCALAPPDATA%\Wallpap
 | `Ctrl+Alt+Shift+F` | Favorite |
 | `Ctrl+Alt+Backspace` | Unsubscribe |
 
-Keep, mute, icons and undo have none until you pick one.
+Keep, folder, mute, icons and undo have none until you pick one.
 
 ## Good to know
 

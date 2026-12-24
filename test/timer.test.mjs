@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { older } from "../plugins/wallpaper-engine/helper.js";
 import { formatLeft, holdOf, plan, stepInterval } from "../plugins/wallpaper-engine/timer.js";
 
 const NOW = 1_000_000_000;
@@ -59,6 +60,11 @@ test("pending unsubscribes and unread wallpapers get one alarm each", () => {
 	assert.deepEqual(go(change, [next]).create, { commit: { delay: 61 }, scan: { delay: 30 } });
 	assert.deepEqual(go(change, [next, alarm("commit", 5), alarm("scan", 5)]).create, {});
 	assert.deepEqual(go({}, [next, alarm("commit", 5)]).clear, ["commit"]);
+});
+
+test("compares helper versions", () => {
+	assert.deepEqual([older("0.1.0", "0.2.0"), older("0.2.0", "0.2.0"), older("0.10.0", "0.2.0")], [true, false, false]);
+	assert.equal(older("0.1.0", undefined), false);
 });
 
 test("formats and steps", () => {

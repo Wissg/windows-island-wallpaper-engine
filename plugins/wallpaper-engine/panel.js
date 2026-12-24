@@ -18,6 +18,7 @@ const ICONS = {
 	pin: '<path d="M12 16v5M8 3h8l-1 7 3 3v3H6v-3l3-3z"/>',
 	mute: '<path d="M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6"/>',
 	icons: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14l6 6M20 14l-6 6"/>',
+	locate: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 	lists: '<path d="M4 6h16M4 12h16M4 18h10"/>',
 	unsubscribe: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
 	back: '<path d="m15 5-7 7 7 7"/>',
@@ -32,7 +33,7 @@ function icon(button, name, label) {
 // ── Building the page ──────────────────────────────────────────────────────
 
 const buttons = {};
-for (const name of ["previous", "pause", "skip", "favorite", "pin", "mute", "icons", "lists", "unsubscribe"]) {
+for (const name of ["previous", "pause", "skip", "favorite", "pin", "mute", "icons", "locate", "lists", "unsubscribe"]) {
 	const button = document.createElement("button");
 	button.className = name === "unsubscribe" ? "icon danger" : "icon";
 	button.onclick = () => (name === "lists" ? open("favorites") : press(name));
@@ -119,6 +120,7 @@ function renderPlayer(status) {
 	};
 	icon(buttons.previous, "previous", t("action.previous"));
 	icon(buttons.skip, "skip", t("action.skip"));
+	icon(buttons.locate, "locate", t("action.locate"));
 	icon(buttons.lists, "lists", t("action.lists"));
 	icon(buttons.unsubscribe, "unsubscribe", t("action.unsubscribe"));
 	toggle("pause", "resume", "pause", status?.paused, status?.paused ? "resume" : "pause");
@@ -128,7 +130,7 @@ function renderPlayer(status) {
 	toggle("icons", "showIcons", "icons", status?.iconsHidden);
 	for (const button of Object.values(buttons)) button.disabled = !status || busy > 0;
 	buttons.previous.disabled ||= !status?.canGoBack;
-	for (const name of ["favorite", "pin", "unsubscribe"]) buttons[name].disabled ||= !current;
+	for (const name of ["favorite", "pin", "locate", "unsubscribe"]) buttons[name].disabled ||= !current;
 
 	icon($("less"), "back", t("action.less"));
 	$("less").textContent = "−";

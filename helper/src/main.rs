@@ -105,6 +105,10 @@ impl Desktop for Windows {
     fn open_page(&mut self, id: u64) {
         steam::open_item_page(id);
     }
+    fn open_folder(&mut self, id: u64) -> bool {
+        let engine = self.engine.as_ref();
+        engine.is_some_and(|e| steam::open_folder(&e.item_dir(id)))
+    }
     fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str> {
         let engine = self.engine.as_ref().ok_or("steamLibrary")?;
         steam::unsubscribe(engine, id)

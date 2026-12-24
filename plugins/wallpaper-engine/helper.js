@@ -4,6 +4,8 @@
 const DIR = "$LOCALAPPDATA/WallpaperIsland";
 const EXE = `${DIR}/wallpaper-island.exe`;
 const TIMEOUT = 40_000;
+/** Commands that came after the first helper. The plugin updates by itself, the helper doesn't. */
+const SINCE = { locate: "0.2.0" };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();
@@ -18,6 +20,8 @@ export const share = (change) => island.state.set({ ...shared(), ...change });
  */
 export function run(command) {
 	const job = queue.then(async () => {
+		const known = shared().status;
+		if (known && older(known.version, SINCE[command])) return { ...known, notice: { key: "outdated", error: true } };
 		try {
 			const status = await launch(command);
 			await share({ status, error: null });
@@ -30,6 +34,12 @@ export function run(command) {
 	});
 	queue = job.catch(() => {});
 	return job;
+}
+
+/** Whether version `a` comes before `b`. */
+export function older(a, b) {
+	if (!b) return false;
+	return a.localeCompare(b, "en", { numeric: true }) < 0;
 }
 
 async function launch(command) {
