@@ -62,6 +62,16 @@ test("pending unsubscribes and unread wallpapers get one alarm each", () => {
 	assert.deepEqual(go({}, [next, alarm("commit", 5)]).clear, ["commit"]);
 });
 
+test("each screen: looking at another isn't a switch, and one kept doesn't stop the rest", () => {
+	const screens = [{ id: "1" }, { id: "2" }];
+	const memo = go({ screens }, [], {}).memo;
+	const other = go({ screens, current: { id: "2" }, pinned: true, allPinned: false }, [alarm("next", 100, 300)], memo);
+	assert.deepEqual([other.create, other.clear], [{}, []]);
+	assert.deepEqual(go({ screens, allPinned: true }, [alarm("next", 100, 300)], memo).clear, ["next"]);
+	const switched = go({ screens: [{ id: "1" }, { id: "3" }] }, [alarm("next", 100, 300)], memo);
+	assert.deepEqual(switched.create.next, { every: 300 });
+});
+
 test("compares helper versions", () => {
 	assert.deepEqual([older("0.1.0", "0.2.0"), older("0.2.0", "0.2.0"), older("0.10.0", "0.2.0")], [true, false, false]);
 	assert.equal(older("0.1.0", undefined), false);

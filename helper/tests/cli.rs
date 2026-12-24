@@ -10,6 +10,7 @@ struct World {
     root: PathBuf,
     engine: Child,
     requests: u32,
+    monitor: &'static str,
 }
 
 impl World {
@@ -35,6 +36,7 @@ impl World {
             root,
             engine,
             requests: 0,
+            monitor: "1",
         }
     }
 
@@ -42,13 +44,14 @@ impl World {
         self.requests += 1;
         let request = format!("r{}", self.requests);
         let options = serde_json::json!({
-            "folder": self.root, "monitor": "1", "fullscreen": false,
+            "folder": self.root, "monitor": self.monitor, "fullscreen": false,
             "unsubscribe": "silent", "undo": 5, "interval": 5,
         });
         let data = self.root.join("data");
         let status = Command::new(env!("CARGO_BIN_EXE_wallpaper-island"))
             .args([command, "--request", &request])
             .args(["--options", &options.to_string()])
+            .args(["--monitors", "2"])
             .arg("--data")
             .arg(&data)
             .status()
@@ -155,6 +158,8 @@ fn favorites_that_can_t_reach_steam_wait_and_lists_get_pictures() {
     std::fs::write(dir.join("project.json"), json).unwrap();
     let s = w.run("favorite");
     assert_eq!(s["steam"]["waiting"], 1);
+    assert_ne!(s["thumbs"]["missing"], 0);
+    assert_eq!(w.run("thumbs")["thumbs"]["missing"], 0);
     let thumbs = std::fs::read_to_string(w.root.join(r"data\thumbs.json")).unwrap();
     let thumbs: Value = serde_json::from_str(&thumbs).unwrap();
     let url = thumbs[id.as_str()].as_str().unwrap();
@@ -168,6 +173,26 @@ fn favorites_that_can_t_reach_steam_wait_and_lists_get_pictures() {
         (&1.into(), &false.into())
     );
     assert_eq!(s["favorites"][0]["id"], id.as_str());
+}
+
+#[test]
+fn two_monitors_get_a_wallpaper_each() {
+    let mut w = World::new("two");
+    w.monitor = "each";
+    let s = w.run("next");
+    assert_eq!(s["monitors"], 2);
+    let shown = [0, 1].map(|i| s["screens"][i]["id"].as_str().unwrap().to_string());
+    assert_ne!(shown[0], shown[1]);
+    let calls = w.calls();
+    for (i, id) in shown.iter().enumerate() {
+        let end = format!(r"{id}\project.json -monitor {i}");
+        assert!(calls[i].ends_with(&end), "{calls:?}");
+    }
+    let s = w.run("screen:1");
+    assert_eq!(s["current"]["id"], shown[1].as_str());
+    let s = w.run("skip");
+    assert_eq!(s["screens"][0]["id"], shown[0].as_str());
+    assert_ne!(s["screens"][1]["id"], shown[1].as_str());
 }
 
 #[test]

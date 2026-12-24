@@ -15,7 +15,8 @@ export function holdOf(status) {
 	if (status.engine === "missing") return "engineMissing";
 	if (status.engine === "stopped") return "engineStopped";
 	if (!status.library.ok) return "libraryMissing";
-	if (status.pinned) return "pinned";
+	// With a wallpaper per screen, the others go on.
+	if (status.allPinned ?? status.pinned) return "pinned";
 	if (status.paused) return "paused";
 	return null;
 }
@@ -32,7 +33,8 @@ export function plan({ status, minutes, alarms, memo, now }) {
 	const by = Object.fromEntries(alarms.map((a) => [a.name, a]));
 	const every = minutes * 60;
 	const next = by.next;
-	const shown = status.current?.id ?? null;
+	// All of them, so that looking at another screen isn't a switch.
+	const shown = status.screens?.map((s) => s.id).join() ?? status.current?.id ?? null;
 	const switched = memo.shown !== undefined && memo.shown !== shown;
 	const left = next && (next.due - now) / 1000;
 	let held = memo.held ?? null;

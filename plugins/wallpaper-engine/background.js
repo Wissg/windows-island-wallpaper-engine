@@ -75,6 +75,8 @@ function report(command, status) {
 			return announce(status.muted ? "alert.muted" : "alert.unmuted");
 		case "icons":
 			return announce(status.iconsHidden ? "alert.iconsHidden" : "alert.iconsShown");
+		case "discreet":
+			return announce(status.discreet ? "alert.discreet" : "alert.undiscreet");
 		case "undo":
 			return announce("alert.undone", title);
 	}

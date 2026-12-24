@@ -7,6 +7,9 @@ A plugin for [Island for Windows](https://github.com/HeyyCzer/windows-island) th
 - **Favorites**: play everything, only favorites, or everything with favorites more often. They are the same ones as in Wallpaper Engine.
 - **Keep** a wallpaper on screen, **mute** wallpapers, **hide desktop icons**, **open its folder** in File Explorer.
 - **Unsubscribe** with an undo. A removed wallpaper never plays again.
+- **Discreet mode**: one press, and only wallpapers rated Everyone show up, on screen and in the lists.
+- **Several monitors**: the same wallpaper on all, or a different one on each.
+- **Disk space**: your largest wallpapers, to unsubscribe from.
 - **Filters**: type, age rating, tags, monitor.
 - **Shortcuts** for every action, all changeable in the island's settings.
 - Waits while a fullscreen app is open.
@@ -26,7 +29,7 @@ The helper **doesn't stay open**. The island starts it for each command and it e
 
 You need Island for Windows 0.8 or newer, and Wallpaper Engine from Steam.
 
-1. **The helper.** Download `wallpaper-island.zip` from [Releases](https://github.com/Wissg/windows-island-wallpaper-engine/releases), extract it and run `install.cmd`. It copies the program to `%LOCALAPPDATA%\WallpaperIsland`. It isn't signed, so Windows may ask for a confirmation.
+1. **The helper.** Download [`wallpaper-island.exe`](https://github.com/Wissg/windows-island-wallpaper-engine/releases/latest/download/wallpaper-island.exe), open it and choose Yes. It copies itself to `%LOCALAPPDATA%\WallpaperIsland`. It isn't signed, so Windows may ask for a confirmation. To update it, do the same again: the panel says when.
 2. **The plugin.** In the island: Settings → Plugins → Sources, add `Wissg/windows-island-wallpaper-engine`, then install **Wallpaper Engine**.
 3. Open the island, then the launcher (grid button) → **Wallpapers**.
 
@@ -39,6 +42,7 @@ To remove it, remove the plugin in the island and delete `%LOCALAPPDATA%\Wallpap
 | `Ctrl+Alt+→` / `Ctrl+Alt+←` | Next / previous |
 | `Ctrl+Alt+P` | Pause or resume |
 | `Ctrl+Alt+Shift+F` | Favorite |
+| `Ctrl+Alt+Shift+D` | Discreet mode |
 | `Ctrl+Alt+Backspace` | Unsubscribe |
 
 Keep, folder, mute, icons and undo have none until you pick one.
@@ -47,6 +51,9 @@ Keep, folder, mute, icons and undo have none until you pick one.
 
 - **Unsubscribing.** By default the plugin opens the wallpaper's Steam page once the undo time is over, and you click Unsubscribe there. "Unsubscribe right away" asks your running Steam through the Steamworks library that comes with Wallpaper Engine. It needs no password or API key. While it does, Steam shows Wallpaper Engine as running for a second.
 - **Favorites** are shared with your Steam account, where Wallpaper Engine keeps its own: a star here shows up there, and the other way around. This goes through the same library, right after you change one here and once an hour, while Steam is open; each time, Steam shows Wallpaper Engine as running for a moment. The first time, both sides get everything. Depending on your Steam privacy settings, others may see your favorites on your profile. Turn it off with "Share favorites with Steam".
+- **Discreet mode** goes by the age rating that authors give their own wallpapers, so a wrong one can slip through.
+- **A wallpaper on each monitor.** The panel shows a round picture per monitor when there are several: pick the one that the buttons and shortcuts are about. The timer changes them all.
+- **Disk space** uses the sizes that Steam keeps. After an unsubscribe, Steam frees the space itself, sometimes only later.
 - **Undo** lasts 5 to 10 seconds with the panel open. With the island closed it can last up to 30 seconds: that's the island's shortest timer.
 - **Pausing or muting during games.** The plugin only holds back the next switch. Wallpaper Engine does the rest itself: Settings → Performance → "Other application fullscreen".
 - **Wallpapers on another drive.** When the drive isn't there, the plugin says so, stops the countdown and looks again every 2 minutes. Favorites and progress are kept.

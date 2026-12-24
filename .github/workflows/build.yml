@@ -36,6 +36,6 @@ jobs:
         working-directory: helper
       - run: |
           Compress-Archive -Path helper/target/release/wallpaper-island.exe, install.cmd, LICENSE -DestinationPath wallpaper-island.zip
-          gh release create $env:GITHUB_REF_NAME wallpaper-island.zip --generate-notes
+          gh release create $env:GITHUB_REF_NAME helper/target/release/wallpaper-island.exe wallpaper-island.zip --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

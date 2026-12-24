@@ -58,6 +58,54 @@ section {
 	margin-top: 2px;
 	font-size: 12px;
 }
+#top {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+#top > div:first-child {
+	flex: 1;
+	min-width: 0;
+}
+#top .icon,
+#screens {
+	flex: none;
+}
+#screens {
+	display: flex;
+	gap: 6px;
+}
+.screen {
+	position: relative;
+	width: 34px;
+	height: 34px;
+	padding: 0;
+	border: 0;
+	border-radius: 50%;
+	background: none;
+	opacity: 0.6;
+}
+.screen:hover,
+.screen[aria-pressed="true"] {
+	opacity: 1;
+}
+.screen[aria-pressed="true"] {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.screen .thumb {
+	width: 34px;
+	height: 34px;
+}
+.screen b {
+	position: absolute;
+	right: -4px;
+	bottom: -3px;
+	min-width: 15px;
+	border-radius: 8px;
+	background: #000;
+	font-size: 10px;
+	line-height: 15px;
+}
 #clock {
 	display: flex;
 	align-items: baseline;
@@ -159,7 +207,11 @@ svg {
 }
 #lists header {
 	display: flex;
-	gap: 8px;
+	gap: 6px;
+}
+#lists header .island-button {
+	flex: none;
+	align-self: center;
 }
 .tab {
 	padding: 0 12px;

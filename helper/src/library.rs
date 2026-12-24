@@ -83,6 +83,8 @@ pub struct Wallpaper {
     tags: u64,
     pub kind: Kind,
     pub rating: Rating,
+    /// On the disk, in bytes; 0 when Steam doesn't say.
+    pub size: u64,
 }
 
 #[derive(Default)]
@@ -123,10 +125,15 @@ impl Library {
                 tags,
                 kind: e.kind,
                 rating: e.rating,
+                size: e.size,
             });
         }
         self.items.sort_unstable_by_key(|w| w.id);
         self.items.dedup_by_key(|w| w.id);
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Wallpaper> {
+        self.items.iter()
     }
 
     /// Ids that pass the filters, sorted.
@@ -181,6 +188,8 @@ struct Cached {
     kind: Option<Kind>,
     rating: Rating,
     tags: Vec<String>,
+    #[serde(default)]
+    size: u64,
 }
 
 #[derive(Debug)]
@@ -190,6 +199,7 @@ pub struct Entry {
     pub kind: Kind,
     pub rating: Rating,
     pub tags: Vec<String>,
+    pub size: u64,
 }
 
 /// The variant with this name; authors' tools vary in case.
@@ -216,6 +226,7 @@ impl Cached {
             kind: named(&Kind::ALL, p.kind.as_deref()),
             rating: named(&Rating::ALL, p.contentrating.as_deref()).unwrap_or(Rating::Everyone),
             tags: p.tags.unwrap_or_default(),
+            size: 0,
         }
     }
 
@@ -226,12 +237,18 @@ impl Cached {
             kind: self.kind?,
             rating: self.rating,
             tags: self.tags,
+            size: self.size,
         })
     }
 }
 
+/// Raised when something new is cached: the folder is then listed again.
+const FORMAT: u32 = 1;
+
 #[derive(Serialize, Deserialize, Default)]
 struct Cache {
+    #[serde(default)]
+    format: u32,
     /// When Steam's list and the folder last changed.
     stamp: Option<(u64, u64)>,
     remaining: usize,
@@ -260,7 +277,7 @@ pub fn scan(content: &Path, data: &Path, current: Option<u64>, slice: usize) -> 
     let stamp = Some((folder, list.unwrap_or(0)));
 
     let cache: Cache = store::load(data, CACHE);
-    if cache.stamp == stamp && cache.remaining == 0 {
+    if cache.format == FORMAT && cache.stamp == stamp && cache.remaining == 0 {
         return Some(Scan {
             library: build(cache.items),
             remaining: 0,
@@ -269,7 +286,7 @@ pub fn scan(content: &Path, data: &Path, current: Option<u64>, slice: usize) -> 
     }
 
     let entries = std::fs::read_dir(content).ok()?;
-    let subscribed = steam::subscribed_items(content);
+    let (subscribed, sizes) = steam::workshop_items(content);
     let mut known: HashMap<u64, Cached> = cache.items.into_iter().map(|c| (c.id, c)).collect();
     let (mut items, mut todo) = (vec![], vec![]);
     for e in entries.flatten() {
@@ -297,7 +314,11 @@ pub fn scan(content: &Path, data: &Path, current: Option<u64>, slice: usize) -> 
     for (id, mtime) in todo {
         items.push(Cached::read(&content.join(id.to_string()), id, mtime));
     }
+    for item in &mut items {
+        item.size = sizes.get(&item.id).copied().unwrap_or(0);
+    }
     let cache = Cache {
+        format: FORMAT,
         stamp,
         remaining,
         items,
@@ -341,6 +362,7 @@ mod tests {
             kind,
             rating,
             tags: tags.iter().map(|s| s.to_string()).collect(),
+            size: 0,
         }
     }
 
@@ -389,7 +411,9 @@ mod tests {
     fn reads_in_slices_and_keeps_the_cache_when_the_drive_is_gone() {
         let root = std::env::temp_dir().join(format!("wpi-scan-{}", std::process::id()));
         let content = root.join(r"workshop\content\431960");
-        let mut acf = String::from("\"WorkshopItemDetails\"\n{\n");
+        let mut acf = String::from(
+            "\"WorkshopItemsInstalled\"\n{\n\"3\"\n{\n\"size\"\t\"77\"\n}\n}\n\"WorkshopItemDetails\"\n{\n",
+        );
         for id in 1..=5 {
             let dir = content.join(id.to_string());
             std::fs::create_dir_all(&dir).unwrap();
@@ -407,6 +431,7 @@ mod tests {
         let first = scan(&content, &root, Some(3), 3).unwrap();
         assert_eq!((first.library.len(), first.remaining), (3, 1));
         assert_eq!(&*first.library.get(3).unwrap().title, "A b");
+        assert_eq!(first.library.get(3).unwrap().size, 77);
         let second = scan(&content, &root, None, 3).unwrap();
         assert_eq!((second.library.len(), second.remaining), (4, 0));
         assert!(second.subscribed.is_some());

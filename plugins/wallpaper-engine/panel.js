@@ -1,11 +1,12 @@
 // Draws the shared status and sends commands. The countdown only ticks while
 // this page is open.
-import { readPreview, readThumbs, run, shared } from "./helper.js";
+import { HELPER, older, readPreview, readThumbs, run, shared } from "./helper.js";
 import { formatLeft, holdOf, stepInterval } from "./timer.js";
 
 await island.ready;
 
 const HELPER_PAGE = "https://github.com/Wissg/windows-island-wallpaper-engine#install";
+const HELPER_FILE = "https://github.com/Wissg/windows-island-wallpaper-engine/releases/latest/download/wallpaper-island.exe";
 const $ = (id) => document.getElementById(id);
 const t = island.t;
 
@@ -21,6 +22,9 @@ const ICONS = {
 	locate: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 	lists: '<path d="M4 6h16M4 12h16M4 18h10"/>',
 	unsubscribe: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+	eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+	eyeOff: '<path d="M4 4l16 16M9.5 5.3A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.7M6 7.5A17 17 0 0 0 2 12s4 7 10 7a10 10 0 0 0 4-.9M10 10a3 3 0 0 0 4 4"/>',
+	each: '<path d="M3 5h8v9H3zM13 5h8v9h-8zM6 19h2M16 19h2"/>',
 	favorites: '<path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5"/>',
 	back: '<path d="m15 5-7 7 7 7"/>',
 };
@@ -41,7 +45,9 @@ for (const name of ["previous", "pause", "skip", "favorite", "pin", "mute", "ico
 	$("buttons").append(button);
 	buttons[name] = button;
 }
-$("undo").onclick = () => press("undo");
+$("undo").onclick = $("undo-row").onclick = () => press("undo");
+$("discreet").onclick = () => press("discreet");
+$("update").onclick = () => island.openUrl(HELPER_FILE);
 $("again").onclick = () => press("sync");
 $("get").onclick = () => island.openUrl(HELPER_PAGE);
 $("favorites").onclick = () => press("favorites");
@@ -85,18 +91,19 @@ async function picture(id) {
 let thumbs = {};
 let thumbsAt = 0;
 let filling = false;
-/** Loads the lists' pictures; the helper makes a few per run. */
+const hasThumbs = () => list || shared().status?.screens?.length > 1;
+/** Loads the round pictures; the helper makes a few per run. */
 async function fillThumbs() {
 	if (filling) return;
 	filling = true;
-	while (list) {
+	while (hasThumbs()) {
 		const { at, missing } = shared().status?.thumbs ?? {};
 		if (at && at !== thumbsAt) {
 			thumbsAt = at;
 			thumbs = await readThumbs();
 			render();
 		}
-		if (!missing || !(await run("sync"))) break;
+		if (!missing || !(await run("thumbs"))) break;
 	}
 	filling = false;
 }
@@ -115,6 +122,66 @@ function thumb(item) {
 		el.textContent = [...item.title][0]?.toUpperCase() ?? "";
 	}
 	return el;
+}
+
+/** "1.2 GB", counted like File Explorer does. */
+function formatSize(bytes) {
+	const units = ["MB", "GB", "TB"];
+	let n = bytes / 2 ** 20;
+	while (n >= 1000 && units.length > 1) {
+		n /= 1024;
+		units.shift();
+	}
+	return `${n.toFixed(n < 10 ? 1 : 0)} ${units[0]}`;
+}
+
+/** With several monitors: one wallpaper for all, or a round picture of each. */
+function renderScreens(status) {
+	const setting = island.settings.get("monitor");
+	const each = setting === "each";
+	$("screens").hidden = !(status?.screens && status.monitors > 1 && (each || setting === "all"));
+	if ($("screens").hidden) return;
+	const link = document.createElement("button");
+	link.className = "icon";
+	icon(link, "each", t(each ? "action.same" : "action.each"));
+	link.setAttribute("aria-pressed", String(each));
+	link.disabled = busy > 0;
+	link.onclick = async () => {
+		await island.settings.set("monitor", each ? "all" : "each");
+		await press("sync");
+	};
+	const shown = status.screens.length > 1 ? status.screens : [];
+	$("screens").replaceChildren(
+		link,
+		...shown.map(({ id }, i) => {
+			const button = document.createElement("button");
+			button.className = "screen";
+			button.title = t("action.screen", { number: i + 1 });
+			button.setAttribute("aria-label", button.title);
+			button.setAttribute("aria-pressed", String(i === status.screen));
+			button.disabled = busy > 0;
+			button.onclick = () => press(`screen:${i}`);
+			const number = document.createElement("b");
+			number.textContent = i + 1;
+			button.append(thumb({ id, title: "" }), number);
+			return button;
+		}),
+	);
+	if (shown.length) void fillThumbs();
+}
+
+/** What the open list has to say, next to its tabs. */
+function renderSide(status) {
+	const pending = status?.pending.at(-1);
+	const undo = list === "largest" && pending;
+	$("undo-row").hidden = !undo;
+	$("undo-row").textContent = t("action.undo");
+	renderSteam(status?.steam);
+	if (list !== "largest" || !status?.library.size) return;
+	const { count, size } = status.library;
+	$("steam").hidden = false;
+	$("steam").textContent = undo ? t("panel.pending", { title: pending.title }) : t("panel.space", { count, size: formatSize(size) });
+	$("steam").title = $("steam").textContent;
 }
 
 /** Where the favorites stand with Steam. */
@@ -163,6 +230,7 @@ function renderPlayer(status) {
 	const meta = [];
 	if (current?.kind) meta.push(t(`kind.${current.kind}`));
 	if (status?.total) meta.push(t("panel.cycle", { played: status.played, total: status.total }));
+	if (current?.size) meta.push(formatSize(current.size));
 	if (status?.library.remaining) meta.push(t("panel.reading", { count: status.library.remaining }));
 	$("meta").textContent = broken ? t(`holdText.${hold}`, { path: status.library.path ?? "" }) : meta.join(" · ");
 	$("meta").title = $("meta").textContent;
@@ -181,6 +249,10 @@ function renderPlayer(status) {
 	toggle("pin", "unpin", "pin", status?.pinned);
 	toggle("mute", "unmute", "mute", status?.muted);
 	toggle("icons", "showIcons", "icons", status?.iconsHidden);
+	icon($("discreet"), status?.discreet ? "eyeOff" : "eye", t(`action.${status?.discreet ? "undiscreet" : "discreet"}`));
+	$("discreet").setAttribute("aria-pressed", String(!!status?.discreet));
+	$("discreet").disabled = !status || busy > 0;
+	renderScreens(status);
 	for (const button of Object.values(buttons)) button.disabled = !status || busy > 0;
 	buttons.previous.disabled ||= !status?.canGoBack;
 	for (const name of ["favorite", "pin", "locate", "unsubscribe"]) buttons[name].disabled ||= !current;
@@ -192,13 +264,18 @@ function renderPlayer(status) {
 	$("every").textContent = t("panel.every", { minutes: island.settings.get("interval") });
 
 	const pending = status?.pending.at(-1);
-	$("message").hidden = !pending && !notice;
-	$("message").className = !pending && notice?.error ? "error" : "";
+	const update = !pending && !!status && older(status.version, HELPER) && (!notice || notice.key === "outdated");
+	$("update").hidden = !update;
+	$("update").textContent = t("action.update");
+	$("message").hidden = !pending && !notice && !update;
+	$("message").className = !pending && !update && notice?.error ? "error" : "";
 	$("message-text").textContent = pending
 		? t("panel.pending", { title: pending.title })
-		: notice
-			? t(`notice.${notice.key}`)
-			: "";
+		: update
+			? t("panel.update")
+			: notice
+				? t(`notice.${notice.key}`)
+				: "";
 	$("undo").hidden = !pending;
 	$("undo").textContent = t("action.undo");
 	void picture(current?.id ?? null);
@@ -211,11 +288,11 @@ function renderList(status) {
 		tab.textContent = t(`panel.${tab.dataset.list}`);
 		tab.setAttribute("aria-pressed", String(tab.dataset.list === list));
 	}
-	renderSteam(status?.steam);
+	renderSide(status);
 	void fillThumbs();
 	const items = status?.[list] ?? [];
 	const scrolled = $("rows").scrollTop;
-	$("rows").className = list === "favorites" && items.length ? "two" : "";
+	$("rows").className = list !== "removed" && items.length ? "two" : "";
 	$("rows").replaceChildren(
 		...items.map((item) => {
 			const row = document.createElement("li");
@@ -233,6 +310,11 @@ function renderList(status) {
 			if (list === "favorites") {
 				add("button", item.title, "name", () => press(`show:${item.id}`), t("action.show"));
 				add("button", "✕", "remove", () => press(`unfavorite:${item.id}`), t("action.unfavorite"));
+			} else if (list === "largest") {
+				add("button", item.title, "name", () => press(`show:${item.id}`), t("action.show"));
+				add("span", formatSize(item.size), "island-dim");
+				add("button", "", "remove", () => press(`remove:${item.id}`));
+				icon(row.lastChild, "unsubscribe", t("action.remove"));
 			} else {
 				add("span", item.title, "name");
 				add("span", t(`status.${item.status}`), "island-dim");
@@ -256,15 +338,8 @@ function renderList(status) {
 let committing = false;
 async function tick() {
 	const { status, memo } = shared();
-	if (!status || list) return;
-	const hold = holdOf(status);
-	const user = hold === "paused" || hold === "pinned";
-	const total = island.settings.get("interval") * 60_000;
-	const alarm = (await island.alarms.list()).find((a) => a.name === "next");
-	const left = alarm ? alarm.due - Date.now() : (memo?.held ?? total / 1000) * 1000;
-	$("left").classList.toggle("text", !!hold);
-	$("left").textContent = !hold ? formatLeft(left) : user ? t(`hold.${hold}`) : "";
-	$("fill").style.transform = `scaleX(${Math.min(1, Math.max(0, 1 - left / total))})`;
+	if (!status) return;
+	if (!list) await countDown(status, memo);
 
 	// The island's alarms take 30 s at least: while it's open, the undo time
 	// ends when it says it does.
@@ -273,6 +348,17 @@ async function tick() {
 		await press("commit");
 		committing = false;
 	}
+}
+
+async function countDown(status, memo) {
+	const hold = holdOf(status);
+	const user = hold === "paused" || hold === "pinned";
+	const total = island.settings.get("interval") * 60_000;
+	const alarm = (await island.alarms.list()).find((a) => a.name === "next");
+	const left = alarm ? alarm.due - Date.now() : (memo?.held ?? total / 1000) * 1000;
+	$("left").classList.toggle("text", !!hold);
+	$("left").textContent = !hold ? formatLeft(left) : user ? t(`hold.${hold}`) : "";
+	$("fill").style.transform = `scaleX(${Math.min(1, Math.max(0, 1 - left / total))})`;
 }
 setInterval(tick, 1000);
 

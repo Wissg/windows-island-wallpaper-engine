@@ -9,9 +9,13 @@
 		<main id="player" hidden>
 			<div id="picture"><img id="preview" alt="" hidden /></div>
 			<section>
-				<header>
-					<h1 id="title"></h1>
-					<p id="meta" class="island-dim"></p>
+				<header id="top">
+					<div>
+						<h1 id="title"></h1>
+						<p id="meta" class="island-dim"></p>
+					</div>
+					<div id="screens" hidden></div>
+					<button id="discreet" class="icon"></button>
 				</header>
 				<div id="clock">
 					<output id="left"></output>
@@ -20,7 +24,7 @@
 					</span>
 				</div>
 				<div id="bar"><i id="fill"></i></div>
-				<div id="message" hidden><span id="message-text"></span><button id="undo" class="island-button" hidden></button></div>
+				<div id="message" hidden><span id="message-text"></span><button id="undo" class="island-button" hidden></button><button id="update" class="island-button" hidden></button></div>
 				<nav id="buttons"></nav>
 			</section>
 		</main>
@@ -29,8 +33,10 @@
 				<button id="back" class="icon"></button>
 				<button class="tab" data-list="favorites"></button>
 				<button class="tab" data-list="removed"></button>
+				<button class="tab" data-list="largest"></button>
 				<span id="steam" class="island-dim"></span>
 				<button id="favorites" class="icon"></button>
+				<button id="undo-row" class="island-button" hidden></button>
 			</header>
 			<ul id="rows"></ul>
 		</main>

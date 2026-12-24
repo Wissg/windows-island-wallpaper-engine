@@ -145,10 +145,30 @@ pub fn manifest_path(content: &Path) -> Option<PathBuf> {
     Some(workshop.join(format!("appworkshop_{APP_ID}.acf")))
 }
 
-/// The items the user is subscribed to. `None` when Steam's list can't be
-/// read: every folder counts then.
-pub fn subscribed_items(content: &Path) -> Option<HashSet<u64>> {
-    parse_subscribed(&std::fs::read_to_string(manifest_path(content)?).ok()?)
+/// The items the user is subscribed to, and the size of the installed ones.
+/// `None` when Steam's list can't be read: every folder counts then.
+pub fn workshop_items(content: &Path) -> (Option<HashSet<u64>>, HashMap<u64, u64>) {
+    let acf = manifest_path(content).and_then(|path| std::fs::read_to_string(path).ok());
+    let acf = acf.unwrap_or_default();
+    (parse_subscribed(&acf), parse_sizes(&acf))
+}
+
+fn parse_sizes(acf: &str) -> HashMap<u64, u64> {
+    let start = acf.find("\"WorkshopItemsInstalled\"").unwrap_or(acf.len());
+    let installed = &acf[start..];
+    let end = installed.find("\"WorkshopItemDetails\"");
+    let (mut id, mut out) = (0, HashMap::new());
+    for (key, value) in installed[..end.unwrap_or(installed.len())]
+        .lines()
+        .filter_map(vdf_pair)
+    {
+        if value.is_empty() {
+            id = key.parse().unwrap_or(0);
+        } else if let ("size", Ok(size)) = (key, value.parse()) {
+            out.insert(id, size);
+        }
+    }
+    out
 }
 
 fn parse_subscribed(acf: &str) -> Option<HashSet<u64>> {
@@ -399,6 +419,9 @@ mod tests {
         let acf = "\"WorkshopItemsInstalled\"\n{\n\"5\"\n{\n}\n}\n\"WorkshopItemDetails\"\n{\n\t\"6\"\n\t{\n\t\t\"manifest\"\t\"1\"\n\t\t\"subscribedby\"\t\"486\"\n\t}\n\t\"7\"\n\t{\n\t\t\"subscribedby\"\t\"0\"\n\t}\n}";
         assert_eq!(parse_subscribed(acf), Some(HashSet::from([6])));
         assert_eq!(parse_subscribed("garbage"), None);
+        let acf = "\"WorkshopItemsInstalled\"\n{\n\"5\"\n{\n\"size\"\t\t\"12\"\n}\n}\n\"WorkshopItemDetails\"\n{\n\"6\"\n{\n\"size\" \"9\"\n}\n}";
+        assert_eq!(parse_sizes(acf), HashMap::from([(5, 12)]));
+        assert!(parse_sizes("garbage").is_empty());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::library::{Filters, Library};
+use crate::library::{Filters, Library, Rating, Wallpaper};
 use crate::shuffle::{self, History};
 use crate::sync::SteamState;
 
@@ -48,7 +48,7 @@ pub struct Options {
     pub mode: Mode,
     /// Turns a favorite gets per cycle in [`Mode::Weighted`].
     pub weight: u8,
-    /// `"all"` or a number from 1.
+    /// `"all"`, `"each"` (a different wallpaper on each) or a number from 1.
     pub monitor: String,
     pub scene: bool,
     pub video: bool,
@@ -97,14 +97,18 @@ impl Default for Options {
 }
 
 impl Options {
-    fn filters(&self) -> Filters {
+    fn filters(&self, discreet: bool) -> Filters {
         let tags = |text: &str| {
             let names = text.split(',').map(str::trim);
             names.filter(|t| !t.is_empty()).map(String::from).collect()
         };
         Filters {
             kinds: [self.scene, self.video, self.web, self.application],
-            ratings: [self.everyone, self.questionable, self.mature],
+            ratings: if discreet {
+                [true, false, false]
+            } else {
+                [self.everyone, self.questionable, self.mature]
+            },
             include: tags(&self.include),
             exclude: tags(&self.exclude),
         }
@@ -134,6 +138,20 @@ pub struct Removed {
     /// While pending: when it can no longer be undone.
     #[serde(default)]
     pub deadline: u64,
+    /// The screen it was on: undo puts it back there.
+    #[serde(default)]
+    pub screen: Option<usize>,
+}
+
+/// What one screen shows. All screens share the first when they show the same.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Screen {
+    pub history: History,
+    pub pinned: bool,
+    /// It shows something that isn't from the Workshop.
+    #[serde(skip)]
+    pub external: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -146,10 +164,17 @@ pub struct Favorite {
 #[serde(default)]
 pub struct Saved {
     pub paused: bool,
-    pub pinned: bool,
+    /// Only everyone's wallpapers, until it's turned off.
+    pub discreet: bool,
     pub muted: bool,
     pub icons_hidden: bool,
-    pub history: History,
+    /// Also those that aren't connected right now.
+    pub screens: Vec<Screen>,
+    /// The screen that the panel and the shortcuts are about.
+    pub screen: usize,
+    /// From before there was one per screen.
+    #[serde(skip_serializing)]
+    history: History,
     /// Per mode: how many turns each wallpaper has had in this cycle.
     pub played: [HashMap<u64, u8>; 3],
     pub last_open: u64,
@@ -161,6 +186,24 @@ pub struct Saved {
     pub steam: SteamState,
     /// The last few requests carried out, newest first.
     pub requests: Vec<String>,
+}
+
+impl Saved {
+    /// Makes room for `count` screens.
+    pub fn fit(&mut self, count: usize) {
+        if self.screens.is_empty() {
+            self.screens.push(Screen {
+                history: std::mem::take(&mut self.history),
+                ..Screen::default()
+            });
+        }
+        if self.screens.len() < count {
+            self.screens.resize_with(count, Screen::default);
+        }
+        if self.screen >= count {
+            self.screen = 0;
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,6 +221,9 @@ pub enum Command {
     Favorite,
     /// Exchanges favorites with Steam; `main` does it after the rest.
     Favorites,
+    /// Makes the lists' missing pictures; `main` does it.
+    Thumbs,
+    Discreet,
     Mute,
     Icons,
     /// Opens the wallpaper's folder in File Explorer.
@@ -187,6 +233,10 @@ pub enum Command {
     /// Carries out the unsubscribes whose undo time is over.
     Commit,
     Reset,
+    /// Which screen the next commands are about, from 0.
+    Screen(u64),
+    /// Unsubscribes from any wallpaper, on screen or not.
+    Remove(u64),
     Show(u64),
     Unfavorite(u64),
     /// Takes a wallpaper off the removed list.
@@ -206,6 +256,8 @@ impl Command {
             "pin" => Self::Pin,
             "favorite" => Self::Favorite,
             "favorites" => Self::Favorites,
+            "thumbs" => Self::Thumbs,
+            "discreet" => Self::Discreet,
             "mute" => Self::Mute,
             "icons" => Self::Icons,
             "locate" => Self::Locate,
@@ -217,6 +269,8 @@ impl Command {
                 let (name, id) = text.split_once(':')?;
                 let id = id.parse().ok()?;
                 match name {
+                    "screen" => Self::Screen(id),
+                    "remove" => Self::Remove(id),
                     "show" => Self::Show(id),
                     "unfavorite" => Self::Unfavorite(id),
                     "allow" => Self::Allow(id),
@@ -238,7 +292,7 @@ pub struct Notice {
 pub trait Desktop {
     /// Wallpaper Engine is running.
     fn running(&self) -> bool;
-    fn open(&mut self, id: u64) -> bool;
+    fn open(&mut self, screen: usize, id: u64) -> bool;
     fn mute(&mut self, on: bool) -> bool;
     fn hide_icons(&mut self, on: bool) -> bool;
     fn start_engine(&mut self);
@@ -256,8 +310,8 @@ pub struct Core {
     pub library: Library,
     /// The Workshop folder can be opened.
     pub library_ok: bool,
-    /// Wallpaper Engine shows something that isn't from the Workshop.
-    pub external: bool,
+    /// Screens with a wallpaper of their own; 1 when all show the same.
+    pub count: usize,
     pub notice: Option<Notice>,
     /// The switch was due but a fullscreen app is in front: try again soon.
     pub deferred: bool,
@@ -266,8 +320,36 @@ pub struct Core {
 }
 
 impl Core {
+    /// The screen that commands are about.
+    pub fn here(&self) -> &Screen {
+        &self.saved.screens[self.saved.screen]
+    }
+
+    fn here_mut(&mut self) -> &mut Screen {
+        &mut self.saved.screens[self.saved.screen]
+    }
+
+    pub fn screens(&self) -> &[Screen] {
+        &self.saved.screens[..self.count]
+    }
+
     pub fn current(&self) -> Option<u64> {
-        self.saved.history.current()
+        self.here().history.current()
+    }
+
+    /// Every screen keeps its wallpaper.
+    pub fn all_pinned(&self) -> bool {
+        self.screens().iter().all(|s| s.pinned)
+    }
+
+    /// May be seen by anyone, while discreet; always true otherwise.
+    pub fn is_presentable(&self, id: u64) -> bool {
+        let everyone = |id| {
+            self.library
+                .get(id)
+                .is_some_and(|w| w.rating == Rating::Everyone)
+        };
+        !self.saved.discreet || everyone(id)
     }
 
     pub fn is_favorite(&self, id: u64) -> bool {
@@ -279,16 +361,26 @@ impl Core {
     }
 
     fn can_play(&self, id: u64) -> bool {
-        self.library.get(id).is_some() && !self.is_removed(id)
+        self.library.get(id).is_some() && !self.is_removed(id) && self.is_presentable(id)
     }
 
     pub fn can_go_back(&self) -> bool {
-        self.saved.history.can_go_back(|id| self.can_play(id))
+        self.here().history.can_go_back(|id| self.can_play(id))
     }
 
     pub fn pending(&self) -> impl Iterator<Item = &Removed> {
         let waiting = |r: &&Removed| r.status == RemovalStatus::Pending;
         self.removed.iter().filter(waiting)
+    }
+
+    /// The wallpapers that take the most room, largest first.
+    pub fn largest(&self, count: usize) -> Vec<&Wallpaper> {
+        let listed =
+            |w: &&Wallpaper| w.size > 0 && !self.is_removed(w.id) && self.is_presentable(w.id);
+        let mut all: Vec<_> = self.library.iter().filter(listed).collect();
+        all.sort_unstable_by_key(|w| std::cmp::Reverse(w.size));
+        all.truncate(count);
+        all
     }
 
     /// Turns had and turns in all, this cycle.
@@ -300,7 +392,10 @@ impl Core {
     fn pool(&self) -> Vec<(u64, u8)> {
         let removed: HashSet<u64> = self.removed.iter().map(|r| r.id).collect();
         let favorites: HashSet<u64> = self.favorites.iter().map(|f| f.id).collect();
-        let ids = self.library.filtered(&self.options.filters()).into_iter();
+        let ids = self
+            .library
+            .filtered(&self.options.filters(self.saved.discreet))
+            .into_iter();
         ids.filter(|id| !removed.contains(id))
             .filter_map(|id| match (self.options.mode, favorites.contains(&id)) {
                 (Mode::Favorites, false) => None,
@@ -321,14 +416,15 @@ impl Core {
 
     /// What Wallpaper Engine says is showing (`None`: not a Workshop item),
     /// from a config file written at `modified`.
-    pub fn observe(&mut self, id: Option<u64>, modified: u64) {
+    pub fn observe(&mut self, screen: usize, id: Option<u64>, modified: u64) {
         if modified <= self.saved.last_open + STALE_CONFIG {
             return;
         }
-        self.external = id.is_none();
+        let shown = &mut self.saved.screens[screen];
+        shown.external = id.is_none();
         // Changed in Wallpaper Engine's own window: follow it.
-        if let Some(id) = id.filter(|id| Some(*id) != self.current()) {
-            self.saved.history.push(id);
+        if let Some(id) = id.filter(|id| Some(*id) != shown.history.current()) {
+            shown.history.push(id);
             if self.can_play(id) {
                 shuffle::mark(&mut self.saved.played[self.options.mode as usize], id);
             }
@@ -359,7 +455,7 @@ impl Core {
 
     pub fn run(&mut self, command: Command, desktop: &mut impl Desktop) {
         match command {
-            Command::Sync | Command::Favorites => {}
+            Command::Sync | Command::Favorites | Command::Thumbs => {}
             Command::Start => {
                 for r in &mut self.removed {
                     match r.status {
@@ -372,7 +468,7 @@ impl Core {
                 }
             }
             Command::Next => {
-                if self.saved.paused || self.saved.pinned || !desktop.running() || !self.library_ok
+                if self.saved.paused || self.all_pinned() || !desktop.running() || !self.library_ok
                 {
                     return;
                 }
@@ -380,7 +476,11 @@ impl Core {
                     self.deferred = true;
                     return;
                 }
-                self.advance(desktop);
+                for screen in 0..self.count {
+                    if !self.saved.screens[screen].pinned {
+                        self.advance(screen, desktop);
+                    }
+                }
             }
             Command::Skip if !desktop.running() => {
                 desktop.start_engine();
@@ -388,20 +488,20 @@ impl Core {
             }
             Command::Skip => {
                 if self.ready(desktop) {
-                    self.saved.pinned = false;
-                    self.advance(desktop);
+                    self.here_mut().pinned = false;
+                    self.advance(self.saved.screen, desktop);
                 }
             }
             Command::Previous => {
                 if !self.ready(desktop) {
                     return;
                 }
-                let mut history = std::mem::take(&mut self.saved.history);
+                let mut history = std::mem::take(&mut self.here_mut().history);
                 let id = history.back(|id| self.can_play(id));
-                self.saved.history = history;
+                self.here_mut().history = history;
                 if let Some(id) = id {
-                    self.saved.pinned = false;
-                    if !self.open(id, desktop) {
+                    self.here_mut().pinned = false;
+                    if !self.open(self.saved.screen, id, desktop) {
                         self.say("openFailed", true);
                     }
                 }
@@ -410,15 +510,26 @@ impl Core {
                 if !self.ready(desktop) {
                     return;
                 }
-                if self.library.get(id).is_some() && self.open(id, desktop) {
-                    self.saved.pinned = false;
-                    self.saved.history.push(id);
+                if self.library.get(id).is_some() && self.open(self.saved.screen, id, desktop) {
+                    self.here_mut().pinned = false;
+                    self.here_mut().history.push(id);
                 } else {
                     self.say("openFailed", true);
                 }
             }
             Command::Pause => self.saved.paused = !self.saved.paused,
-            Command::Pin => self.saved.pinned = !self.saved.pinned,
+            Command::Pin => self.here_mut().pinned = !self.here().pinned,
+            Command::Screen(screen) => {
+                if (screen as usize) < self.count {
+                    self.saved.screen = screen as usize;
+                }
+            }
+            Command::Discreet => {
+                self.saved.discreet = !self.saved.discreet;
+                if self.saved.discreet {
+                    self.cover(desktop);
+                }
+            }
             Command::Favorite => {
                 let Some(id) = self.on_screen() else { return };
                 let on = !self.is_favorite(id);
@@ -454,13 +565,31 @@ impl Core {
                     self.say("folderMissing", true);
                 }
             }
-            Command::Unsubscribe => self.remove_current(desktop),
+            Command::Unsubscribe => {
+                if self.ready(desktop)
+                    && let Some(id) = self.on_screen()
+                {
+                    self.remove(id, desktop);
+                }
+            }
+            Command::Remove(id) => {
+                if self.library.get(id).is_some() {
+                    self.remove(id, desktop);
+                }
+            }
             Command::Undo => {
-                let last = self.pending().max_by_key(|r| r.at).map(|r| r.id);
-                let Some(id) = last else { return };
+                let last = self
+                    .pending()
+                    .max_by_key(|r| r.at)
+                    .map(|r| (r.id, r.screen));
+                let Some((id, screen)) = last else { return };
                 self.removed.retain(|r| r.id != id);
-                if desktop.running() && self.library_ok && self.open(id, desktop) {
-                    self.saved.history.push(id);
+                if let Some(screen) = screen.filter(|s| *s < self.count)
+                    && desktop.running()
+                    && self.can_play(id)
+                    && self.open(screen, id, desktop)
+                {
+                    self.saved.screens[screen].history.push(id);
                 }
             }
             Command::Commit => {
@@ -488,67 +617,97 @@ impl Core {
             self.say("libraryMissing", true);
             return None;
         }
-        let id = self.current().filter(|_| !self.external);
+        let id = self.current().filter(|_| !self.here().external);
         if id.is_none() {
             self.say("notWorkshop", true);
         }
         id
     }
 
-    fn open(&mut self, id: u64, desktop: &mut impl Desktop) -> bool {
-        let ok = desktop.open(id);
+    /// Replaces everything on screen that isn't for everyone.
+    fn cover(&mut self, desktop: &mut impl Desktop) {
+        for screen in 0..self.count {
+            let shown = &self.saved.screens[screen];
+            let id = shown.history.current().filter(|_| !shown.external);
+            if id.is_some_and(|id| self.is_presentable(id)) {
+                continue;
+            }
+            if !self.ready(desktop) {
+                return;
+            }
+            self.saved.screens[screen].pinned = false;
+            self.advance(screen, desktop);
+        }
+    }
+
+    fn open(&mut self, screen: usize, id: u64, desktop: &mut impl Desktop) -> bool {
+        let ok = desktop.open(screen, id);
         if ok {
             self.saved.last_open = self.now;
-            self.external = false;
+            self.saved.screens[screen].external = false;
         }
         ok
     }
 
     /// Forward again after Previous, else a new draw.
-    fn advance(&mut self, desktop: &mut impl Desktop) {
-        let mut history = std::mem::take(&mut self.saved.history);
+    fn advance(&mut self, screen: usize, desktop: &mut impl Desktop) {
+        let mut history = std::mem::take(&mut self.saved.screens[screen].history);
         let again = history.forward(|id| self.can_play(id));
-        self.saved.history = history;
+        self.saved.screens[screen].history = history;
         if let Some(id) = again
-            && self.open(id, desktop)
+            && self.open(screen, id, desktop)
         {
             return;
         }
-        let pool = self.pool();
+        let mut pool = self.pool();
+        // Not what another screen shows, as long as there's enough to choose.
+        if pool.len() > self.count {
+            let shown = self.screens().iter().enumerate();
+            let others = shown.filter(|(i, _)| *i != screen);
+            let others: Vec<_> = others.filter_map(|(_, s)| s.history.current()).collect();
+            pool.retain(|(id, _)| !others.contains(id));
+        }
         if pool.is_empty() {
             return self.say("nothingToPlay", true);
         }
         for _ in 0..MAX_FAILURES {
-            let recent = self.saved.history.recent(5);
+            let recent = self.saved.screens[screen].history.recent(5);
             let played = &mut self.saved.played[self.options.mode as usize];
             let Some(id) = shuffle::draw(&pool, played, &recent, &mut self.rng) else {
                 break;
             };
-            if self.open(id, desktop) {
-                self.saved.history.push(id);
+            if self.open(screen, id, desktop) {
+                self.saved.screens[screen].history.push(id);
                 return;
             }
         }
         self.say("openFailed", true);
     }
 
-    fn remove_current(&mut self, desktop: &mut impl Desktop) {
-        if self.now < self.saved.last_remove + REMOVE_GAP || !self.ready(desktop) {
+    fn remove(&mut self, id: u64, desktop: &mut impl Desktop) {
+        if self.now < self.saved.last_remove + REMOVE_GAP || self.is_removed(id) {
             return;
         }
-        let Some(id) = self.on_screen().filter(|id| !self.is_removed(*id)) else {
-            return;
-        };
         self.saved.last_remove = self.now;
-        self.saved.pinned = false;
+        let shows = |s: &Screen| !s.external && s.history.current() == Some(id);
+        let on: Vec<usize> = (0..self.count)
+            .filter(|i| shows(&self.saved.screens[*i]))
+            .collect();
         self.removed.push(Removed {
             id,
             title: self.title(id),
             status: RemovalStatus::Pending,
             at: self.now,
             deadline: self.now + self.options.undo.clamp(5, 10) * 1000,
+            screen: on.first().copied(),
         });
-        self.advance(desktop);
+        if on.is_empty() || !self.ready(desktop) {
+            return;
+        }
+        for screen in on {
+            self.saved.screens[screen].pinned = false;
+            self.advance(screen, desktop);
+        }
     }
 
     fn finalize(&mut self, id: u64, desktop: &mut impl Desktop) {
@@ -589,14 +748,17 @@ mod tests {
         broken: Vec<u64>,
         steam_error: Option<&'static str>,
         calls: Vec<String>,
+        /// The screens of the `open` calls.
+        opened: Vec<usize>,
     }
 
     impl Desktop for Fake {
         fn running(&self) -> bool {
             !self.stopped
         }
-        fn open(&mut self, id: u64) -> bool {
+        fn open(&mut self, screen: usize, id: u64) -> bool {
             self.calls.push(format!("open {id}"));
+            self.opened.push(screen);
             !self.broken.contains(&id)
         }
         fn mute(&mut self, on: bool) -> bool {
@@ -636,17 +798,20 @@ mod tests {
                     kind: Kind::Scene,
                     rating: Rating::Everyone,
                     tags: vec![],
+                    size: id,
                 })
                 .collect(),
         );
+        let mut saved = Saved::default();
+        saved.fit(1);
         Core {
             options: Options::default(),
-            saved: Saved::default(),
+            saved,
             favorites: vec![],
             removed: vec![],
             library,
             library_ok: true,
-            external: false,
+            count: 1,
             notice: None,
             deferred: false,
             now: 1_000_000,
@@ -694,7 +859,7 @@ mod tests {
         c.library_ok = true;
         c.run(Command::Pin, &mut d);
         c.run(Command::Skip, &mut d);
-        assert!(!c.saved.pinned && d.calls.len() == 1);
+        assert!(!c.here().pinned && d.calls.len() == 1);
     }
 
     #[test]
@@ -754,16 +919,137 @@ mod tests {
         let (mut c, mut d) = (core(5), Fake::default());
         c.run(Command::Skip, &mut d);
         let shown = c.current();
-        c.observe(Some(99), c.now + 1_000);
+        c.observe(0, Some(99), c.now + 1_000);
         assert_eq!(c.current(), shown, "the config may lag behind");
-        c.observe(Some(3), c.now + 5_000);
+        c.observe(0, Some(3), c.now + 5_000);
         assert_eq!(c.current(), Some(3));
         c.run(Command::Favorite, &mut d);
         assert!(c.is_favorite(3));
-        c.observe(None, c.now + 9_000);
+        c.observe(0, None, c.now + 9_000);
         c.run(Command::Unsubscribe, &mut d);
         assert_eq!(c.notice.unwrap().key, "notWorkshop");
         assert!(c.removed.is_empty());
+    }
+
+    #[test]
+    fn each_screen_has_its_own_wallpaper_history_and_pin() {
+        let (mut c, mut d) = (core(20), Fake::default());
+        c.count = 2;
+        c.saved.fit(2);
+        let shown = |c: &Core| {
+            c.screens()
+                .iter()
+                .map(|s| s.history.current().unwrap())
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..8 {
+            c.run(Command::Next, &mut d);
+            let now = shown(&c);
+            assert_ne!(now[0], now[1]);
+        }
+        assert_eq!((c.progress().0, &d.opened[..4]), (16, &[0, 1, 0, 1][..]));
+
+        c.run(Command::Screen(1), &mut d);
+        c.run(Command::Pin, &mut d);
+        let before = shown(&c);
+        c.run(Command::Next, &mut d);
+        assert!(!c.all_pinned());
+        assert_ne!(shown(&c)[0], before[0]);
+        assert_eq!(shown(&c)[1], before[1], "kept");
+        let first = shown(&c)[0];
+        c.run(Command::Skip, &mut d);
+        assert_eq!(shown(&c)[0], first, "only the chosen screen");
+        c.run(Command::Previous, &mut d);
+        assert_eq!(shown(&c)[1], before[1]);
+        c.run(Command::Unsubscribe, &mut d);
+        assert_eq!(shown(&c)[0], first);
+        c.run(Command::Screen(0), &mut d);
+        c.run(Command::Undo, &mut d);
+        assert_eq!(shown(&c), [first, before[1]], "back where it was");
+        c.run(Command::Screen(7), &mut d);
+        assert_eq!(c.saved.screen, 0);
+    }
+
+    #[test]
+    fn the_history_from_before_screens_is_kept() {
+        let old = r#"{"paused":true,"pinned":false,"history":{"items":[4,5],"pos":1}}"#;
+        let mut saved: Saved = serde_json::from_str(old).unwrap();
+        saved.fit(1);
+        assert_eq!(saved.screens[0].history.current(), Some(5));
+        let text = serde_json::to_string(&saved).unwrap();
+        let mut again: Saved = serde_json::from_str(&text).unwrap();
+        again.fit(3);
+        assert_eq!(again.screens[0].history.recent(5), [5, 4]);
+        again.screen = 2;
+        again.fit(1);
+        assert_eq!((again.screens.len(), again.screen), (3, 0));
+    }
+
+    #[test]
+    fn discreet_covers_what_is_on_screen_and_plays_only_everyone_s() {
+        let (mut c, mut d) = (core(4), Fake::default());
+        let entry = |id, rating| Entry {
+            id,
+            title: String::new(),
+            kind: Kind::Scene,
+            rating,
+            tags: vec![],
+            size: 0,
+        };
+        c.library
+            .add((11..=30).map(|id| entry(id, Rating::Mature)).collect());
+        c.library.add(vec![entry(31, Rating::Questionable)]);
+        c.run(Command::Show(12), &mut d);
+        c.run(Command::Show(31), &mut d);
+        c.run(Command::Pin, &mut d);
+        c.run(Command::Discreet, &mut d);
+        assert!(c.current().unwrap() <= 4 && !c.here().pinned);
+        assert!(!c.can_go_back(), "not to those either");
+        for _ in 0..12 {
+            c.run(Command::Next, &mut d);
+            assert!(c.current().unwrap() <= 4);
+        }
+        let shown = c.current();
+        c.run(Command::Discreet, &mut d);
+        assert_eq!(
+            c.current(),
+            shown,
+            "turning it off changes nothing on screen"
+        );
+        c.run(Command::Discreet, &mut d);
+        assert_eq!(c.current(), shown, "already fine");
+
+        // Something of the user's own: nobody knows what it is.
+        c.observe(0, None, c.now + 9_000);
+        c.run(Command::Discreet, &mut d);
+        c.run(Command::Discreet, &mut d);
+        assert!(!c.here().external);
+        d.stopped = true;
+        c.run(Command::Discreet, &mut d);
+        c.run(Command::Show(12), &mut d);
+        c.here_mut().external = true;
+        c.run(Command::Discreet, &mut d);
+        assert_eq!(c.notice.unwrap().key, "engineStopped", "says it couldn't");
+    }
+
+    #[test]
+    fn removes_a_wallpaper_that_isn_t_on_screen() {
+        let (mut c, mut d) = (core(5), Fake::default());
+        c.run(Command::Show(1), &mut d);
+        c.now += 10_000;
+        c.run(Command::Remove(3), &mut d);
+        c.run(Command::Remove(4), &mut d);
+        assert_eq!(
+            c.pending().map(|r| r.id).collect::<Vec<_>>(),
+            [3],
+            "a double click"
+        );
+        assert_eq!((c.current(), d.calls.len()), (Some(1), 1));
+        c.run(Command::Undo, &mut d);
+        assert_eq!((c.current(), d.calls.len()), (Some(1), 1));
+        assert!(c.removed.is_empty());
+        let ids: Vec<u64> = c.largest(2).iter().map(|w| w.id).collect();
+        assert_eq!(ids, [5, 4]);
     }
 
     #[test]
@@ -830,7 +1116,7 @@ mod tests {
         let json = r#"{"mode":"weighted","interval":5,"include":" Anime, ,Nature","web":false}"#;
         let o: Options = serde_json::from_str(json).unwrap();
         assert_eq!(o.mode, Mode::Weighted);
-        assert_eq!(o.filters().include, ["Anime", "Nature"]);
-        assert_eq!(o.filters().kinds, [true, true, false, false]);
+        assert_eq!(o.filters(false).include, ["Anime", "Nature"]);
+        assert_eq!(o.filters(false).kinds, [true, true, false, false]);
     }
 }

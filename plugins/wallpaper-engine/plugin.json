@@ -57,6 +57,7 @@
 			"default": "all",
 			"options": [
 				{ "value": "all", "label": "monitor.all" },
+				{ "value": "each", "label": "monitor.each" },
 				{ "value": "1", "label": "monitor.1" },
 				{ "value": "2", "label": "monitor.2" },
 				{ "value": "3", "label": "monitor.3" },
@@ -140,6 +141,7 @@
 		{ "id": "pause", "label": "action.pause", "default": "Ctrl+Alt+P" },
 		{ "id": "favorite", "label": "action.favorite", "default": "Ctrl+Alt+Shift+F" },
 		{ "id": "unsubscribe", "label": "action.unsubscribe", "default": "Ctrl+Alt+Backspace" },
+		{ "id": "discreet", "label": "action.discreet", "default": "Ctrl+Alt+Shift+D" },
 		{ "id": "undo", "label": "action.undo" },
 		{ "id": "pin", "label": "action.pin" },
 		{ "id": "locate", "label": "action.locate" },
