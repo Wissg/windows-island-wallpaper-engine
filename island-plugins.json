@@ -1,0 +1,27 @@
+{
+	"schema": 1,
+	"plugins": [
+		{
+			"id": "wallpaper-engine",
+			"version": "0.1.0",
+			"sdk": "1.2",
+			"name": {
+				"en": "Wallpaper Engine"
+			},
+			"description": {
+				"en": "Rotates your Wallpaper Engine subscriptions: timer, shuffle, favorites and unsubscribe. Needs a small helper program."
+			},
+			"author": "Wissg",
+			"homepage": "https://github.com/Wissg/windows-island-wallpaper-engine",
+			"icon": "plugins/wallpaper-engine/icon.svg",
+			"permissions": [
+				"launch:$LOCALAPPDATA/WallpaperIsland/wallpaper-island.exe",
+				"fs:read:$LOCALAPPDATA/WallpaperIsland/status.json",
+				"fs:read:$LOCALAPPDATA/WallpaperIsland/preview.txt",
+				"open-url"
+			],
+			"package": "packages/wallpaper-engine-0.1.0.zip",
+			"sha256": "a6141ce022847c9d010d521c130a00a4d9a700b1de5eda617dfe0733454330c8"
+		}
+	]
+}

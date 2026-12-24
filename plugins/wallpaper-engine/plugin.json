@@ -1,0 +1,147 @@
+{
+	"$schema": "https://raw.githubusercontent.com/HeyyCzer/windows-island/main/packages/plugin-sdk/plugin.schema.json",
+	"id": "wallpaper-engine",
+	"version": "0.1.0",
+	"sdk": "1.2",
+	"name": "meta.name",
+	"description": "meta.description",
+	"author": "Wissg",
+	"homepage": "https://github.com/Wissg/windows-island-wallpaper-engine",
+	"icon": "icon.svg",
+	"background": "background.js",
+	"modules": [
+		{
+			"id": "main",
+			"title": "module.title",
+			"icon": "icon.svg",
+			"panel": "panel.html",
+			"size": { "width": 630, "height": 210 }
+		}
+	],
+	"settings": [
+		{
+			"key": "interval",
+			"type": "number",
+			"label": "settings.interval",
+			"default": 5,
+			"min": 1,
+			"max": 120,
+			"step": 1,
+			"unit": "units.min"
+		},
+		{
+			"key": "mode",
+			"type": "select",
+			"label": "settings.mode",
+			"default": "all",
+			"options": [
+				{ "value": "all", "label": "mode.all" },
+				{ "value": "favorites", "label": "mode.favorites" },
+				{ "value": "weighted", "label": "mode.weighted" }
+			]
+		},
+		{
+			"key": "weight",
+			"type": "number",
+			"label": "settings.weight",
+			"description": "settings.weightDesc",
+			"default": 3,
+			"min": 2,
+			"max": 10,
+			"step": 1
+		},
+		{
+			"key": "monitor",
+			"type": "select",
+			"label": "settings.monitor",
+			"default": "all",
+			"options": [
+				{ "value": "all", "label": "monitor.all" },
+				{ "value": "1", "label": "monitor.1" },
+				{ "value": "2", "label": "monitor.2" },
+				{ "value": "3", "label": "monitor.3" },
+				{ "value": "4", "label": "monitor.4" }
+			]
+		},
+		{ "key": "scene", "type": "boolean", "label": "settings.scene", "default": true },
+		{ "key": "video", "type": "boolean", "label": "settings.video", "default": true },
+		{ "key": "web", "type": "boolean", "label": "settings.web", "default": true },
+		{
+			"key": "application",
+			"type": "boolean",
+			"label": "settings.application",
+			"description": "settings.applicationDesc",
+			"default": false
+		},
+		{ "key": "everyone", "type": "boolean", "label": "settings.everyone", "default": true },
+		{ "key": "questionable", "type": "boolean", "label": "settings.questionable", "default": true },
+		{ "key": "mature", "type": "boolean", "label": "settings.mature", "default": true },
+		{
+			"key": "include",
+			"type": "string",
+			"label": "settings.include",
+			"description": "settings.includeDesc",
+			"default": ""
+		},
+		{
+			"key": "exclude",
+			"type": "string",
+			"label": "settings.exclude",
+			"description": "settings.excludeDesc",
+			"default": ""
+		},
+		{
+			"key": "fullscreen",
+			"type": "boolean",
+			"label": "settings.fullscreen",
+			"description": "settings.fullscreenDesc",
+			"default": true
+		},
+		{
+			"key": "unsubscribe",
+			"type": "select",
+			"label": "settings.unsubscribe",
+			"description": "settings.unsubscribeDesc",
+			"default": "page",
+			"options": [
+				{ "value": "page", "label": "unsubscribe.page" },
+				{ "value": "silent", "label": "unsubscribe.silent" }
+			]
+		},
+		{
+			"key": "undo",
+			"type": "number",
+			"label": "settings.undo",
+			"description": "settings.undoDesc",
+			"default": 8,
+			"min": 5,
+			"max": 10,
+			"step": 1,
+			"unit": "units.sec"
+		},
+		{
+			"key": "folder",
+			"type": "string",
+			"label": "settings.folder",
+			"description": "settings.folderDesc",
+			"default": ""
+		}
+	],
+	"shortcuts": [
+		{ "id": "skip", "label": "action.skip", "default": "Ctrl+Alt+ArrowRight" },
+		{ "id": "previous", "label": "action.previous", "default": "Ctrl+Alt+ArrowLeft" },
+		{ "id": "pause", "label": "action.pause", "default": "Ctrl+Alt+P" },
+		{ "id": "favorite", "label": "action.favorite", "default": "Ctrl+Alt+Shift+F" },
+		{ "id": "unsubscribe", "label": "action.unsubscribe", "default": "Ctrl+Alt+Backspace" },
+		{ "id": "undo", "label": "action.undo" },
+		{ "id": "pin", "label": "action.pin" },
+		{ "id": "mute", "label": "action.mute" },
+		{ "id": "icons", "label": "action.icons" }
+	],
+	"permissions": [
+		"launch:$LOCALAPPDATA/WallpaperIsland/wallpaper-island.exe",
+		"fs:read:$LOCALAPPDATA/WallpaperIsland/status.json",
+		"fs:read:$LOCALAPPDATA/WallpaperIsland/preview.txt",
+		"open-url"
+	]
+}

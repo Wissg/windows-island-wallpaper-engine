@@ -1,0 +1,32 @@
+[package]
+name = "wallpaper-island"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Lets the windows-island plugin drive Wallpaper Engine. Runs for a moment per command, never in the background."
+
+[dependencies]
+base64 = "0.22"
+fastrand = "2"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+windows = { version = "0.101", features = [
+  "Foundation",
+  "Graphics_Imaging",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

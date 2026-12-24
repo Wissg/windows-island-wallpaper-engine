@@ -1,0 +1,83 @@
+# Wallpaper Engine for Island for Windows
+
+A plugin for [Island for Windows](https://github.com/HeyyCzer/windows-island) that rotates your Wallpaper Engine Workshop subscriptions.
+
+- **Timer**: a new wallpaper every 1 to 120 minutes (5 by default), with a countdown, pause, next and previous.
+- **Shuffle without repeats**: everything plays once before anything comes back, also across restarts.
+- **Favorites**: play everything, only favorites, or everything with favorites more often.
+- **Keep** a wallpaper on screen, **mute** wallpapers, **hide desktop icons**.
+- **Unsubscribe** with an undo. A removed wallpaper never plays again.
+- **Filters**: type, age rating, tags, monitor.
+- **Shortcuts** for every action, all changeable in the island's settings.
+- Waits while a fullscreen app is open.
+
+## How it works
+
+Plugins run in a sandbox and can't send commands to a program that is already open. So there are two parts:
+
+| Part | What it does |
+|---|---|
+| The plugin (`plugins/wallpaper-engine`) | The panel, the timer, the settings, the shortcuts |
+| The helper (`helper`, a small Rust program) | Picks the next wallpaper and tells Wallpaper Engine, through its [official command line](https://help.wallpaperengine.io/en/functionality/cli.html) |
+
+The helper **doesn't stay open**. The island starts it for each command and it exits right after, so nothing sits in memory between two wallpapers. New wallpapers are read 300 at a time, to go easy on the disk.
+
+## Install
+
+You need Island for Windows 0.8 or newer, and Wallpaper Engine from Steam.
+
+1. **The helper.** Download `wallpaper-island.zip` from [Releases](https://github.com/Wissg/windows-island-wallpaper-engine/releases), extract it and run `install.cmd`. It copies the program to `%LOCALAPPDATA%\WallpaperIsland`. It isn't signed, so Windows may ask for a confirmation.
+2. **The plugin.** In the island: Settings → Plugins → Sources, add `Wissg/windows-island-wallpaper-engine`, then install **Wallpaper Engine**.
+3. Open the island, then the launcher (grid button) → **Wallpapers**.
+
+To remove it, remove the plugin in the island and delete `%LOCALAPPDATA%\WallpaperIsland`, which also holds your favorites.
+
+## Default shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Alt+→` / `Ctrl+Alt+←` | Next / previous |
+| `Ctrl+Alt+P` | Pause or resume |
+| `Ctrl+Alt+Shift+F` | Favorite |
+| `Ctrl+Alt+Backspace` | Unsubscribe |
+
+Keep, mute, icons and undo have none until you pick one.
+
+## Good to know
+
+- **Unsubscribing.** By default the plugin opens the wallpaper's Steam page once the undo time is over, and you click Unsubscribe there. "Unsubscribe right away" asks your running Steam through the Steamworks library that comes with Wallpaper Engine. It needs no password or API key. While it does, Steam shows Wallpaper Engine as running for a second.
+- **Undo** lasts 5 to 10 seconds with the panel open. With the island closed it can last up to 30 seconds: that's the island's shortest timer.
+- **Pausing or muting during games.** The plugin only holds back the next switch. Wallpaper Engine does the rest itself: Settings → Performance → "Other application fullscreen".
+- **Wallpapers on another drive.** When the drive isn't there, the plugin says so, stops the countdown and looks again every 2 minutes. Favorites and progress are kept.
+- **Application wallpapers** are programs made by strangers: they're off by default.
+- The countdown is in the panel, not in the closed island: ticking there would keep the plugin awake all the time.
+
+## Permissions
+
+| Permission | Why |
+|---|---|
+| Run `wallpaper-island.exe` | The helper |
+| Read its `status.json` and `preview.txt` | What it answers, and the current wallpaper's picture |
+| Open links | The "Get the helper" button |
+
+## Development
+
+```powershell
+cd helper
+cargo test                  # never touches the real Steam or Wallpaper Engine
+cargo build --release
+```
+
+`node --test "test/*.test.mjs"` tests the timer. To try the plugin without publishing it, run `install.cmd`, then in the island: Settings → Plugins → Developer mode → Choose…, and pick `plugins/wallpaper-engine/plugin.json`.
+
+After changing the plugin, raise `version` in `plugin.json` and rebuild the index with the CLI from the windows-island repository:
+
+```powershell
+node ../windows-island/packages/plugin-sdk/cli.mjs index .
+```
+
+The plugin uses a JavaScript background page, which the island's SDK plans to drop in version 2.0 in favor of WebAssembly.
+
+## License
+
+[GPL-3.0-or-later](LICENSE), like Island for Windows. Not affiliated with Wallpaper Engine or Valve.

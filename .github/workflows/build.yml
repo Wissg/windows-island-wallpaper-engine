@@ -1,0 +1,41 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test "test/*.test.mjs"
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: helper
+      - run: cargo test --locked
+        working-directory: helper
+
+  # A `v*` tag publishes the helper that people download.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+        working-directory: helper
+      - run: |
+          Compress-Archive -Path helper/target/release/wallpaper-island.exe, install.cmd, LICENSE -DestinationPath wallpaper-island.zip
+          gh release create $env:GITHUB_REF_NAME wallpaper-island.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

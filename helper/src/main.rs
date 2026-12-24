@@ -1,0 +1,293 @@
+//! `wallpaper-island <command> --request <id> [--options <json>] [--data <dir>]`
+//!
+//! The island's plugin runs this for each command: it does the one thing asked
+//! of it, writes `status.json` (with the request's id, so the plugin knows it's
+//! done) and exits. Nothing stays in memory between commands.
+#![windows_subsystem = "windows"]
+
+mod core;
+mod library;
+mod preview;
+mod shuffle;
+mod steam;
+mod store;
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::json;
+use windows::Win32::UI::Shell::{
+    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, MB_ICONINFORMATION, MessageBoxW, SM_CMONITORS,
+};
+use windows::core::w;
+
+use crate::core::{Command, Core, Desktop, Options, Saved};
+use steam::Engine;
+
+/// Most recent entries of the favorites and removed lists shown in the plugin.
+const LIST: usize = 100;
+const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Args {
+    command: Command,
+    request: String,
+    options: Options,
+    data: PathBuf,
+}
+
+fn args() -> Option<Args> {
+    let mut args = std::env::args().skip(1);
+    let command = Command::parse(&args.next()?)?;
+    let (mut request, mut options, mut data) = (String::new(), Options::default(), None);
+    while let Some(name) = args.next() {
+        let value = args.next()?;
+        match name.as_str() {
+            "--request" => request = value,
+            "--options" => options = serde_json::from_str(&value).ok()?,
+            "--data" => data = Some(PathBuf::from(value)),
+            _ => return None,
+        }
+    }
+    let data = data.or_else(|| Some(std::env::current_exe().ok()?.parent()?.into()))?;
+    Some(Args {
+        command,
+        request,
+        options,
+        data,
+    })
+}
+
+struct Windows {
+    engine: Option<Engine>,
+    monitors: Vec<u32>,
+}
+
+impl Windows {
+    fn control(&self, command: impl Fn(&Engine) -> Result<(), steam::ControlError>) -> bool {
+        self.engine.as_ref().is_some_and(|e| command(e).is_ok())
+    }
+}
+
+impl Desktop for Windows {
+    fn running(&self) -> bool {
+        self.engine.as_ref().is_some_and(Engine::is_running)
+    }
+    fn open(&mut self, id: u64) -> bool {
+        self.control(|e| e.open(id, &self.monitors))
+    }
+    fn mute(&mut self, on: bool) -> bool {
+        self.control(|e| e.mute(on))
+    }
+    fn hide_icons(&mut self, on: bool) -> bool {
+        self.control(|e| e.hide_icons(on))
+    }
+    fn start_engine(&mut self) {
+        if self.engine.is_some() {
+            steam::start_engine();
+        }
+    }
+    fn fullscreen(&self) -> bool {
+        // SAFETY: plain query, no pointers.
+        let state = unsafe { SHQueryUserNotificationState() };
+        state.is_ok_and(|s| {
+            [
+                QUNS_BUSY,
+                QUNS_RUNNING_D3D_FULL_SCREEN,
+                QUNS_PRESENTATION_MODE,
+            ]
+            .contains(&s)
+        })
+    }
+    fn open_page(&mut self, id: u64) {
+        steam::open_item_page(id);
+    }
+    fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str> {
+        let engine = self.engine.as_ref().ok_or("steamLibrary")?;
+        steam::unsubscribe(engine, id)
+    }
+}
+
+fn main() {
+    let Some(args) = args() else {
+        // Someone double-clicked it.
+        // SAFETY: constant strings.
+        unsafe {
+            MessageBoxW(
+                None,
+                w!(
+                    "This program works together with the Wallpaper Engine plugin of Island for Windows. There is nothing to open here."
+                ),
+                w!("Wallpaper Island"),
+                MB_ICONINFORMATION,
+            );
+        }
+        std::process::exit(2);
+    };
+    let Some(_lock) = lock(&args.data) else {
+        std::process::exit(3);
+    };
+    if run(&args).is_err() {
+        std::process::exit(1);
+    }
+}
+
+/// One command at a time.
+fn lock(data: &Path) -> Option<File> {
+    let file = File::create(data.join("lock")).ok()?;
+    let start = std::time::Instant::now();
+    while file.try_lock().is_err() {
+        if start.elapsed() > LOCK_TIMEOUT {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(file)
+}
+
+fn run(args: &Args) -> std::io::Result<()> {
+    let (data, options) = (&args.data, args.options.clone());
+    let folder = options.folder.trim();
+    let engine = steam::find_engine((!folder.is_empty()).then(|| Path::new(folder)));
+    let count = monitor_count();
+    let monitors: Vec<u32> = match options.monitor.parse::<u32>() {
+        Ok(n) if (1..=count).contains(&n) => vec![n - 1],
+        _ => (0..count).collect(),
+    };
+    let first_monitor = monitors[0];
+    let mut desktop = Windows { engine, monitors };
+
+    let saved: Saved = store::load(data, "state.json");
+    let content = desktop.engine.as_ref().map(|e| e.content.clone());
+    let current = saved.history.current();
+    let scan = content
+        .as_ref()
+        .and_then(|c| library::scan(c, data, current, library::SLICE));
+    let library_ok = scan.is_some();
+    let (library, remaining, subscribed) = match scan {
+        Some(s) => (s.library, s.remaining, s.subscribed),
+        None => Default::default(),
+    };
+    let mut core = Core {
+        options,
+        saved,
+        favorites: store::load(data, "favorites.json"),
+        removed: store::load(data, "removed.json"),
+        library,
+        library_ok,
+        external: false,
+        notice: None,
+        deferred: false,
+        now: now_ms(),
+        rng: fastrand::Rng::new(),
+    };
+    if let Some(subscribed) = &subscribed {
+        core.reconcile(subscribed);
+    }
+    if let Some(engine) = &desktop.engine
+        && let Some(id) = engine.saved_wallpaper(first_monitor)
+    {
+        core.observe(id, engine.config_time().unwrap_or(0));
+    }
+
+    if args.command == Command::Commit {
+        // If Steam hangs or this gets killed, the next start knows.
+        let mut before = core.removed.clone();
+        for r in &mut before {
+            if r.status == core::RemovalStatus::Pending && r.deadline <= core.now {
+                r.status = core::RemovalStatus::Removing;
+            }
+        }
+        store::save(data, "removed.json", &before)?;
+    }
+    core.run(args.command, &mut desktop);
+
+    let current = core.current().filter(|_| !core.external);
+    if current != core.saved.preview {
+        let dir = desktop.engine.as_ref().zip(current);
+        let picture = dir
+            .and_then(|(e, id)| library::preview_path(&e.item_dir(id)))
+            .and_then(|path| preview::data_url(&path));
+        store::write(data, "preview.txt", picture.unwrap_or_default().as_bytes())?;
+        core.saved.preview = current.filter(|_| core.library_ok);
+    }
+    // Another command may finish before the plugin looks: name the last few.
+    core.saved.requests.insert(0, args.request.clone());
+    core.saved.requests.truncate(10);
+    store::save(data, "state.json", &core.saved)?;
+    store::save(data, "favorites.json", &core.favorites)?;
+    store::save(data, "removed.json", &core.removed)?;
+
+    let (played, total) = core.progress();
+    let known = current.and_then(|id| core.library.get(id));
+    let status = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "requests": core.saved.requests,
+        "at": now_ms(),
+        "engine": match &desktop.engine {
+            None => "missing",
+            Some(e) if e.is_running() => "running",
+            Some(_) => "stopped",
+        },
+        "library": {
+            "ok": core.library_ok,
+            "path": content.map(|c| real_path(&c)),
+            "count": core.library.len(),
+            "remaining": remaining,
+        },
+        "current": current.map(|id| json!({
+            "id": id.to_string(),
+            "title": known.map_or("", |w| &w.title),
+            "kind": known.map(|w| w.kind),
+            "rating": known.map(|w| w.rating),
+            "favorite": core.is_favorite(id),
+        })),
+        "external": core.external,
+        "paused": core.saved.paused,
+        "pinned": core.saved.pinned,
+        "muted": core.saved.muted,
+        "iconsHidden": core.saved.icons_hidden,
+        "canGoBack": core.can_go_back(),
+        "played": played,
+        "total": total,
+        "monitors": count,
+        "deferred": core.deferred,
+        "notice": core.notice,
+        "pending": core.pending().map(|r| json!({
+            "id": r.id.to_string(), "title": r.title, "deadline": r.deadline,
+        })).collect::<Vec<_>>(),
+        "favorites": core.favorites.iter().rev().take(LIST).map(|f| json!({
+            "id": f.id.to_string(), "title": f.title,
+        })).collect::<Vec<_>>(),
+        "removed": core.removed.iter().rev().take(LIST).map(|r| json!({
+            "id": r.id.to_string(), "title": r.title, "status": r.status,
+        })).collect::<Vec<_>>(),
+    });
+    store::save(data, "status.json", &status)
+}
+
+/// Where the folder really is: many people move it to another drive with a
+/// link, and that drive's letter is what they need to see when it's missing.
+fn real_path(path: &Path) -> String {
+    for parent in path.ancestors() {
+        if let Ok(target) = std::fs::read_link(parent) {
+            let rest = path.strip_prefix(parent).unwrap_or(Path::new(""));
+            let real = target.join(rest).to_string_lossy().into_owned();
+            return real.trim_start_matches(r"\\?\").to_string();
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_millis() as u64
+}
+
+fn monitor_count() -> u32 {
+    // SAFETY: plain query, no pointers.
+    unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1) as u32
+}

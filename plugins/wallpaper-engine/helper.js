@@ -1,0 +1,57 @@
+// Runs the helper program: one short-lived process per command. It answers by
+// writing `status.json`, which names the requests it has carried out.
+
+const DIR = "$LOCALAPPDATA/WallpaperIsland";
+const EXE = `${DIR}/wallpaper-island.exe`;
+const TIMEOUT = 40_000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let queue = Promise.resolve();
+
+/** Shared by the plugin's pages: `{ status, error, memo, alert }`. */
+export const shared = () => island.state.get() ?? {};
+export const share = (change) => island.state.set({ ...shared(), ...change });
+
+/**
+ * Runs `command` after the ones before it. Resolves to the new status, already
+ * shared with the other pages, or to `null` when the helper isn't there.
+ */
+export function run(command) {
+	const job = queue.then(async () => {
+		try {
+			const status = await launch(command);
+			await share({ status, error: null });
+			return status;
+		} catch (e) {
+			console.warn("[wallpaper-engine]", e);
+			await share({ error: /isn't installed/.test(e.message) ? "missing" : "failed" });
+			return null;
+		}
+	});
+	queue = job.catch(() => {});
+	return job;
+}
+
+async function launch(command) {
+	const request = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+	const args = [command, "--request", request, "--options", JSON.stringify(island.settings.all())];
+	const end = Date.now() + TIMEOUT;
+	// `false`: it's still busy with another page's command.
+	while (!(await island.apps.launch(EXE, { args, quiet: true }))) {
+		if (Date.now() > end) throw new Error("the helper is stuck");
+		await sleep(80);
+	}
+	for (let wait = 40; Date.now() < end; wait = Math.min(300, wait * 1.3)) {
+		await sleep(wait);
+		try {
+			const status = JSON.parse(await island.fs.readText(`${DIR}/status.json`));
+			if (status.requests.includes(request)) return status;
+		} catch {
+			// Not written yet.
+		}
+	}
+	throw new Error("the helper didn't answer");
+}
+
+/** The current wallpaper's picture, as a `data:` URL, or "". */
+export const readPreview = () => island.fs.readText(`${DIR}/preview.txt`).catch(() => "");

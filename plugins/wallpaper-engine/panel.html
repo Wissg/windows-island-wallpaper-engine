@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<link rel="stylesheet" href="panel.css" />
+		<script type="module" src="panel.js"></script>
+	</head>
+	<body>
+		<main id="player" hidden>
+			<div id="picture"><img id="preview" alt="" hidden /></div>
+			<section>
+				<header>
+					<h1 id="title"></h1>
+					<p id="meta" class="island-dim"></p>
+				</header>
+				<div id="clock">
+					<output id="left"></output>
+					<span id="interval" class="island-dim">
+						<button id="less" class="step">−</button><span id="every"></span><button id="more" class="step">+</button>
+					</span>
+				</div>
+				<div id="bar"><i id="fill"></i></div>
+				<div id="message" hidden><span id="message-text"></span><button id="undo" class="island-button" hidden></button></div>
+				<nav id="buttons"></nav>
+			</section>
+		</main>
+		<main id="lists" hidden>
+			<header>
+				<button id="back" class="icon"></button>
+				<button class="tab" data-list="favorites"></button>
+				<button class="tab" data-list="removed"></button>
+			</header>
+			<ul id="rows"></ul>
+		</main>
+		<main id="problem" hidden>
+			<div>
+				<h1 id="problem-title"></h1>
+				<p id="problem-text" class="island-dim"></p>
+			</div>
+			<nav>
+				<button id="get" class="island-button" data-tone="accent"></button>
+				<button id="again" class="island-button"></button>
+			</nav>
+		</main>
+	</body>
+</html>
