@@ -55,6 +55,7 @@ let list = null;
 function open(name) {
 	list = name;
 	render();
+	$("rows").scrollTop = 0;
 }
 
 /** What the last press had to say, until the next one. */
@@ -214,6 +215,7 @@ function renderList(status) {
 	void fillThumbs();
 	const items = status?.[list] ?? [];
 	const scrolled = $("rows").scrollTop;
+	$("rows").className = list === "favorites" && items.length ? "two" : "";
 	$("rows").replaceChildren(
 		...items.map((item) => {
 			const row = document.createElement("li");
@@ -230,7 +232,7 @@ function renderList(status) {
 			};
 			if (list === "favorites") {
 				add("button", item.title, "name", () => press(`show:${item.id}`), t("action.show"));
-				add("button", "✕", "", () => press(`unfavorite:${item.id}`), t("action.unfavorite"));
+				add("button", "✕", "remove", () => press(`unfavorite:${item.id}`), t("action.unfavorite"));
 			} else {
 				add("span", item.title, "name");
 				add("span", t(`status.${item.status}`), "island-dim");
