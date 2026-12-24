@@ -87,7 +87,7 @@
 		"empty": "Nothing here",
 		"steamSynced": "Synced with Steam",
 		"steamWaiting": "Not synced with Steam yet",
-		"steamReopen": "Saved on Steam. Close and reopen Wallpaper Engine's window to see it there",
+		"steamReopen": "Saved: reopen Wallpaper Engine to see it",
 		"steamClosed": "Will sync when Steam is open",
 		"pending": "“{title}” will be unsubscribed"
 	},
