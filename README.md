@@ -58,6 +58,7 @@ Keep, folder, mute, icons and undo have none until you pick one.
 - **Pausing or muting during games.** The plugin only holds back the next switch. Wallpaper Engine does the rest itself: Settings → Performance → "Other application fullscreen".
 - **Wallpapers on another drive.** When the drive isn't there, the plugin says so, stops the countdown and looks again every 2 minutes. Favorites and progress are kept.
 - **Application wallpapers** are programs made by strangers: they're off by default.
+- **After a shortcut** the island opens the panel for a moment to say what it did, with "Undo" after an unsubscribe. The one-line alerts of earlier versions will come back once the island offers them to plugins in the new format.
 - The countdown is in the panel, not in the closed island: ticking there would keep the plugin awake all the time.
 
 ## Permissions
@@ -76,15 +77,23 @@ cargo test                  # never touches the real Steam or Wallpaper Engine
 cargo build --release
 ```
 
-`node --test "test/*.test.mjs"` tests the timer. To try the plugin without publishing it, run `install.cmd`, then in the island: Settings → Plugins → Developer mode → Choose…, and pick `plugins/wallpaper-engine/plugin.json`.
+The background part (timer, shortcuts) is a WebAssembly component in Rust, the format that the island's SDK keeps from version 2.0 on. After changing it, build it into the plugin:
+
+```powershell
+rustup target add wasm32-wasip2   # once
+cd backend
+cargo test
+cargo build --release --target wasm32-wasip2
+copy target/wasm32-wasip2/release/wallpaper_backend.wasm ../plugins/wallpaper-engine/backend.wasm
+```
+
+`backend/wit/plugin.wit` is a copy of the island's own. `node --test "test/*.test.mjs"` tests the panel's code. To try the plugin without publishing it, run `install.cmd`, then in the island: Settings → Plugins → Developer mode → Choose…, and pick `plugins/wallpaper-engine/plugin.json`.
 
 After changing the plugin, raise `version` in `plugin.json` and rebuild the index with the CLI from the windows-island repository:
 
 ```powershell
 node ../windows-island/packages/plugin-sdk/cli.mjs index .
 ```
-
-The plugin uses a JavaScript background page, which the island's SDK plans to drop in version 2.0 in favor of WebAssembly.
 
 ## License
 

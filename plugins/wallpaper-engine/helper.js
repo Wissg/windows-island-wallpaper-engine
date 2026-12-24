@@ -1,4 +1,4 @@
-// Runs the helper program: one short-lived process per command. It answers by
+// Runs the helper program for the panel (the backend has its own, in Rust): one short-lived process per command. It answers by
 // writing `status.json`, which names the requests it has carried out.
 
 const DIR = "$LOCALAPPDATA/WallpaperIsland";
@@ -7,12 +7,12 @@ const TIMEOUT = 40_000;
 /** Commands that came after the first helper. The plugin updates by itself, the helper doesn't. */
 const SINCE = { locate: "0.2.0", favorites: "0.3.0", thumbs: "0.3.0", discreet: "0.3.0", screen: "0.3.0", remove: "0.3.0" };
 /** The helper this plugin was made with: an older one works, but should be updated. */
-export const HELPER = "0.3.1";
+export const HELPER = "0.4.0";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();
 
-/** Shared by the plugin's pages: `{ status, error, memo, alert }`. */
+/** Shared with the backend (`backend/src/app.rs`): `{ status, error, memo, alert }`. */
 export const shared = () => island.state.get() ?? {};
 export const share = (change) => island.state.set({ ...shared(), ...change });
 

@@ -18,6 +18,12 @@ jobs:
         with:
           node-version: 24
       - run: node --test "test/*.test.mjs"
+      - run: rustup target add wasm32-wasip2
+      - run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo clippy --locked --target wasm32-wasip2 -- -D warnings
+        working-directory: backend
       - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: helper
       - run: cargo test --locked

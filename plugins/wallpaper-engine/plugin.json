@@ -1,14 +1,14 @@
 {
 	"$schema": "https://raw.githubusercontent.com/HeyyCzer/windows-island/main/packages/plugin-sdk/plugin.schema.json",
 	"id": "wallpaper-engine",
-	"version": "0.3.1",
+	"version": "0.4.0",
 	"sdk": "1.2",
 	"name": "meta.name",
 	"description": "meta.description",
 	"author": "Wissg",
 	"homepage": "https://github.com/Wissg/windows-island-wallpaper-engine",
 	"icon": "icon.svg",
-	"background": "background.js",
+	"backend": "backend.wasm",
 	"modules": [
 		{
 			"id": "main",

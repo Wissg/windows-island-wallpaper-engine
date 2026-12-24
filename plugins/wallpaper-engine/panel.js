@@ -66,6 +66,17 @@ function open(name) {
 
 /** What the last press had to say, until the next one. */
 let notice = null;
+/** What a shortcut did, just now: the island opened the panel to show it. */
+const SAID = 8000;
+let forget;
+function said() {
+	const { alert } = shared();
+	const left = alert ? alert.at + SAID - Date.now() : 0;
+	if (!(left > 0)) return "";
+	clearTimeout(forget);
+	forget = setTimeout(render, left + 50);
+	return alert.text ? `${alert.title}: ${alert.text}` : alert.title;
+}
 let busy = 0;
 async function press(command) {
 	busy++;
@@ -266,21 +277,23 @@ function renderPlayer(status) {
 	$("every").textContent = t("panel.every", { minutes: island.settings.get("interval") });
 
 	const pending = status?.pending.at(-1);
-	const update = !pending && !!status && older(status.version, HELPER) && (!notice || notice.key === "outdated");
+	const news = !pending && !notice ? said() : "";
+	const update = !pending && !news && !!status && older(status.version, HELPER) && (!notice || notice.key === "outdated");
 	$("update").hidden = !update;
 	$("update").textContent = t("action.update");
-	const reopen = !pending && !update && !notice && !!status?.steam?.reopen;
-	$("message").hidden = !pending && !notice && !update && !reopen;
+	const reopen = !pending && !news && !update && !notice && !!status?.steam?.reopen;
+	$("message").hidden = !pending && !notice && !news && !update && !reopen;
 	$("message").className = !pending && !update && notice?.error ? "error" : "";
 	$("message-text").textContent = pending
 		? t("panel.pending", { title: pending.title })
-		: update
-			? t("panel.update")
-			: notice
-				? t(`notice.${notice.key}`)
-				: reopen
-					? t("panel.steamReopen")
-					: "";
+		: news ||
+			(update
+				? t("panel.update")
+				: notice
+					? t(`notice.${notice.key}`)
+					: reopen
+						? t("panel.steamReopen")
+						: "");
 	$("message-text").title = $("message-text").textContent;
 	$("undo").hidden = !pending;
 	$("undo").textContent = t("action.undo");
