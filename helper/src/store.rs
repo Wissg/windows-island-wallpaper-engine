@@ -1,6 +1,6 @@
 //! JSON files next to the exe:
 //!
-//! * `status.json`, `preview.txt`: what the plugin reads
+//! * `status.json`, `preview.txt`, `thumbs.json`: what the plugin reads
 //! * `state.json`, `favorites.json`, `removed.json`: what has to last
 //! * `library.json`: what was read from the Workshop folder; safe to delete
 

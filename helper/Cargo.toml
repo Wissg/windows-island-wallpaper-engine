@@ -1,6 +1,6 @@
 [package]
 name = "wallpaper-island"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Lets the windows-island plugin drive Wallpaper Engine. Runs for a moment per command, never in the background."

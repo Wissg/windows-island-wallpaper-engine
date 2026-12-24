@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::{Filters, Library};
 use crate::shuffle::{self, History};
+use crate::sync::SteamState;
 
 /// Right after a switch, Wallpaper Engine's config may still name the previous
 /// wallpaper.
@@ -36,7 +37,7 @@ pub enum Method {
     /// Opens the item's page in Steam; the user unsubscribes there.
     #[default]
     Page,
-    /// Asks the running Steam client (see `steam::unsubscribe`).
+    /// Asks the running Steam client (see `steamworks`).
     Silent,
 }
 
@@ -64,6 +65,9 @@ pub struct Options {
     pub unsubscribe: Method,
     /// Seconds.
     pub undo: u64,
+    /// Share favorites with the Steam account.
+    #[serde(rename = "steam-favorites")]
+    pub steam_favorites: bool,
     /// Steam's folder, when it can't be found.
     pub folder: String,
 }
@@ -86,6 +90,7 @@ impl Default for Options {
             fullscreen: true,
             unsubscribe: Method::Page,
             undo: 8,
+            steam_favorites: true,
             folder: String::new(),
         }
     }
@@ -151,6 +156,9 @@ pub struct Saved {
     pub last_remove: u64,
     /// The wallpaper in `preview.txt`.
     pub preview: Option<u64>,
+    /// When `thumbs.json` last changed.
+    pub thumbs: u64,
+    pub steam: SteamState,
     /// The last few requests carried out, newest first.
     pub requests: Vec<String>,
 }
@@ -168,6 +176,8 @@ pub enum Command {
     Pause,
     Pin,
     Favorite,
+    /// Exchanges favorites with Steam; `main` does it after the rest.
+    Favorites,
     Mute,
     Icons,
     /// Opens the wallpaper's folder in File Explorer.
@@ -195,6 +205,7 @@ impl Command {
             "pause" => Self::Pause,
             "pin" => Self::Pin,
             "favorite" => Self::Favorite,
+            "favorites" => Self::Favorites,
             "mute" => Self::Mute,
             "icons" => Self::Icons,
             "locate" => Self::Locate,
@@ -348,7 +359,7 @@ impl Core {
 
     pub fn run(&mut self, command: Command, desktop: &mut impl Desktop) {
         match command {
-            Command::Sync => {}
+            Command::Sync | Command::Favorites => {}
             Command::Start => {
                 for r in &mut self.removed {
                     match r.status {
@@ -410,14 +421,19 @@ impl Core {
             Command::Pin => self.saved.pinned = !self.saved.pinned,
             Command::Favorite => {
                 let Some(id) = self.on_screen() else { return };
-                if self.is_favorite(id) {
+                let on = !self.is_favorite(id);
+                self.saved.steam.queue(id, on);
+                if !on {
                     self.favorites.retain(|f| f.id != id);
                 } else {
                     let title = self.title(id);
                     self.favorites.push(Favorite { id, title });
                 }
             }
-            Command::Unfavorite(id) => self.favorites.retain(|f| f.id != id),
+            Command::Unfavorite(id) => {
+                self.saved.steam.queue(id, false);
+                self.favorites.retain(|f| f.id != id);
+            }
             Command::Mute => {
                 if desktop.mute(!self.saved.muted) {
                     self.saved.muted = !self.saved.muted;

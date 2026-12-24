@@ -26,6 +26,7 @@
 		"showIcons": "Show desktop icons",
 		"locate": "Open its folder",
 		"lists": "Favorites and removed",
+		"favorites": "Sync favorites with Steam",
 		"back": "Back",
 		"less": "Switch more often",
 		"more": "Switch less often",
@@ -59,6 +60,8 @@
 		"unsubscribeDesc": "Either way the wallpaper never plays again",
 		"undo": "Time to undo",
 		"undoDesc": "With the island closed, it can take up to 30 seconds",
+		"steamFavorites": "Share favorites with Steam",
+		"steamFavoritesDesc": "The same favorites here and in Wallpaper Engine. Others may see them on your Steam profile, depending on its privacy settings",
 		"folder": "Steam folder",
 		"folderDesc": "Only if Wallpaper Engine isn't found"
 	},
@@ -72,6 +75,9 @@
 		"favorites": "Favorites",
 		"removed": "Removed",
 		"empty": "Nothing here",
+		"steamSynced": "Synced with Steam",
+		"steamWaiting": "Not synced with Steam yet",
+		"steamClosed": "Will sync when Steam is open",
 		"pending": "“{title}” will be unsubscribed"
 	},
 	"hold": {

@@ -145,6 +145,32 @@ fn a_workshop_folder_on_a_missing_drive_is_reported_and_nothing_is_lost() {
 }
 
 #[test]
+fn favorites_that_can_t_reach_steam_wait_and_lists_get_pictures() {
+    let mut w = World::new("steam");
+    let id = w.run("skip")["current"]["id"].as_str().unwrap().to_string();
+    let dir = w.root.join(r"steamapps\workshop\content\431960").join(&id);
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/preview.png");
+    std::fs::copy(icon, dir.join("preview.png")).unwrap();
+    let json = r#"{"title":"P","type":"scene","preview":"preview.png"}"#;
+    std::fs::write(dir.join("project.json"), json).unwrap();
+    let s = w.run("favorite");
+    assert_eq!(s["steam"]["waiting"], 1);
+    let thumbs = std::fs::read_to_string(w.root.join(r"data\thumbs.json")).unwrap();
+    let thumbs: Value = serde_json::from_str(&thumbs).unwrap();
+    let url = thumbs[id.as_str()].as_str().unwrap();
+    assert!(url.starts_with("data:image/jpeg;base64,"), "{url}");
+
+    // The made-up folder has no Steam library.
+    let s = w.run("favorites");
+    assert_eq!(s["steam"]["error"], "steamLibrary");
+    assert_eq!(
+        (&s["steam"]["waiting"], &s["steam"]["due"]),
+        (&1.into(), &false.into())
+    );
+    assert_eq!(s["favorites"][0]["id"], id.as_str());
+}
+
+#[test]
 fn a_stopped_engine_gets_no_commands() {
     let mut w = World::new("stopped");
     w.engine.kill().unwrap();

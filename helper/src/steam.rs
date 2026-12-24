@@ -1,8 +1,7 @@
 //! Finding Steam and Wallpaper Engine, driving Wallpaper Engine through its
-//! official command line, and unsubscribing through the running Steam client.
+//! official command line.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, c_char, c_void};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,24 +12,20 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
-};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCSTR, PWSTR, w};
+use windows::core::{HSTRING, PWSTR, w};
 
 /// Wallpaper Engine on Steam.
 const APP_ID: &str = "431960";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
-const STEAM_TIMEOUT: Duration = Duration::from_secs(20);
 
 // Finding things
 
@@ -97,6 +92,32 @@ fn registry_string(root: HKEY, key: &str, value: &str) -> Option<String> {
     };
     let len = (size as usize / 2).saturating_sub(1);
     (result.is_ok() && len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+fn registry_number(root: HKEY, key: &str, value: &str) -> Option<u32> {
+    let (mut out, mut size) = (0u32, size_of::<u32>() as u32);
+    // SAFETY: `size` is the size of `out`; the call writes at most that.
+    let result = unsafe {
+        RegGetValueW(
+            root,
+            &HSTRING::from(key),
+            &HSTRING::from(value),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut out).cast()),
+            Some(&mut size),
+        )
+    };
+    result.is_ok().then_some(out)
+}
+
+/// Steam is open and signed in, as far as it says.
+pub fn is_signed_in() -> bool {
+    let set = |value| {
+        let key = r"Software\Valve\Steam\ActiveProcess";
+        registry_number(HKEY_CURRENT_USER, key, value).is_some_and(|n| n != 0)
+    };
+    set("pid") && set("ActiveUser")
 }
 
 /// Splits a `"key"  "value"` line of Valve's VDF format. A line with only a
@@ -191,6 +212,11 @@ unsafe fn process_path(pid: u32) -> Option<PathBuf> {
 }
 
 impl Engine {
+    /// The Steamworks library that comes with Wallpaper Engine.
+    pub fn steamworks(&self) -> PathBuf {
+        self.dir.join(r"bin\steam_api64.dll")
+    }
+
     /// The exe of this copy, when it is running.
     fn running_exe(&self) -> Option<PathBuf> {
         let dir = self.dir.canonicalize().ok()?;
@@ -350,120 +376,6 @@ pub fn open_item_page(id: u64) {
 
 pub fn start_engine() {
     open_url(&format!("steam://rungameid/{APP_ID}"));
-}
-
-const OK: i32 = 0;
-const NO_STEAM: i32 = 2;
-const NO_LIBRARY: i32 = 3;
-const TIMEOUT: i32 = 4;
-const REFUSED: i32 = 5;
-
-/// Asks the signed-in Steam client to unsubscribe, through the Steamworks
-/// library that comes with Wallpaper Engine. No password, cookie or API key is
-/// involved. The error is a notice key.
-///
-/// While a process holds a Steamworks session Steam shows the game as running.
-/// Ours exits right after.
-pub fn unsubscribe(engine: &Engine, id: u64) -> Result<(), &'static str> {
-    // SAFETY: this program has a single thread; the signatures follow Valve's
-    // steam_api_flat.h (Windows x64 has one calling convention).
-    let code = unsafe {
-        std::env::set_var("SteamAppId", APP_ID);
-        std::env::set_var("SteamGameId", APP_ID);
-        call_steam(id, &engine.dir.join(r"bin\steam_api64.dll"))
-    };
-    match code.unwrap_or(NO_LIBRARY) {
-        OK => Ok(()),
-        NO_STEAM => Err("steamOffline"),
-        NO_LIBRARY => Err("steamLibrary"),
-        TIMEOUT => Err("steamTimeout"),
-        _ => Err("steamRefused"),
-    }
-}
-
-unsafe fn call_steam(id: u64, dll: &Path) -> Option<i32> {
-    type Interface = *mut c_void;
-    type Accessor = extern "C" fn() -> Interface;
-    /// `k_EItemStateSubscribed`
-    const SUBSCRIBED: u32 = 1;
-    /// `RemoteStorageUnsubscribePublishedFileResult_t::k_iCallback`
-    const CALLBACK: i32 = 1315;
-    /// `k_EResultOK`
-    const RESULT_OK: i32 = 1;
-    #[repr(C)]
-    #[derive(Default)]
-    struct Reply {
-        result: i32,
-        id: u64,
-    }
-
-    unsafe {
-        let library =
-            LoadLibraryExW(&HSTRING::from(dll), None, LOAD_WITH_ALTERED_SEARCH_PATH).ok()?;
-        let find = |name: &str| {
-            let name = CString::new(name).ok()?;
-            GetProcAddress(library, PCSTR(name.as_ptr().cast()))
-        };
-        macro_rules! import {
-            ($name:expr, $ty:ty) => {
-                std::mem::transmute::<unsafe extern "system" fn() -> isize, $ty>(find($name)?)
-            };
-        }
-        // The interface's version is part of the name and grows with the SDK.
-        let newest = |base: &str| {
-            (1..=60)
-                .rev()
-                .find_map(|v| find(&format!("{base}_v{v:03}")))
-                .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Accessor>(f))
-        };
-        let init = import!("SteamAPI_InitFlat", extern "C" fn(*mut c_char) -> i32);
-        let shutdown = import!("SteamAPI_Shutdown", extern "C" fn());
-        let run_callbacks = import!("SteamAPI_RunCallbacks", extern "C" fn());
-        let item_state = import!(
-            "SteamAPI_ISteamUGC_GetItemState",
-            extern "C" fn(Interface, u64) -> u32
-        );
-        let unsubscribe = import!(
-            "SteamAPI_ISteamUGC_UnsubscribeItem",
-            extern "C" fn(Interface, u64) -> u64
-        );
-        let call_result = import!(
-            "SteamAPI_ISteamUtils_GetAPICallResult",
-            extern "C" fn(Interface, u64, *mut c_void, i32, i32, *mut bool) -> bool
-        );
-        let ugc = newest("SteamAPI_SteamUGC")?;
-        let utils = newest("SteamAPI_SteamUtils")?;
-
-        let mut message = [0 as c_char; 1024]; // SteamErrMsg
-        if init(message.as_mut_ptr()) != 0 {
-            return Some(NO_STEAM);
-        }
-        let (ugc, utils) = (ugc(), utils());
-        let code = if ugc.is_null() || utils.is_null() {
-            NO_LIBRARY
-        } else if item_state(ugc, id) & SUBSCRIBED == 0 {
-            OK // Nothing to do.
-        } else {
-            let call = unsubscribe(ugc, id);
-            let start = Instant::now();
-            loop {
-                run_callbacks();
-                let (mut reply, mut failed) = (Reply::default(), false);
-                let out = (&raw mut reply).cast();
-                let size = size_of::<Reply>() as i32;
-                if call_result(utils, call, out, size, CALLBACK, &mut failed) {
-                    let ok = !failed && reply.result == RESULT_OK;
-                    break if ok { OK } else { REFUSED };
-                }
-                if start.elapsed() > STEAM_TIMEOUT {
-                    break TIMEOUT;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        };
-        shutdown();
-        Some(code)
-    }
 }
 
 #[cfg(test)]

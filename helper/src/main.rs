@@ -10,7 +10,10 @@ mod library;
 mod preview;
 mod shuffle;
 mod steam;
+mod steamworks;
 mod store;
+mod sync;
+mod thumbs;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -111,7 +114,7 @@ impl Desktop for Windows {
     }
     fn unsubscribe(&mut self, id: u64) -> Result<(), &'static str> {
         let engine = self.engine.as_ref().ok_or("steamLibrary")?;
-        steam::unsubscribe(engine, id)
+        steamworks::Session::open(&engine.steamworks())?.unsubscribe(id)
     }
 }
 
@@ -208,6 +211,15 @@ fn run(args: &Args) -> std::io::Result<()> {
         store::save(data, "removed.json", &before)?;
     }
     core.run(args.command, &mut desktop);
+    if !core.options.steam_favorites {
+        core.saved.steam = Default::default();
+    } else if args.command == Command::Favorites {
+        let dll = desktop.engine.as_ref().map(Engine::steamworks);
+        let open = || steamworks::Session::open(&dll.ok_or("steamLibrary")?);
+        let (now, steam) = (core.now, &mut core.saved.steam);
+        // What went wrong is in the state.
+        let _ = steam.sync(&mut core.favorites, now, open);
+    }
 
     let current = core.current().filter(|_| !core.external);
     if current != core.saved.preview {
@@ -218,6 +230,19 @@ fn run(args: &Args) -> std::io::Result<()> {
         store::write(data, "preview.txt", picture.unwrap_or_default().as_bytes())?;
         core.saved.preview = current.filter(|_| core.library_ok);
     }
+    let listed = core.favorites.iter().rev().take(LIST).map(|f| f.id);
+    let listed = listed.chain(core.removed.iter().rev().take(LIST).map(|r| r.id));
+    let missing = if core.library_ok {
+        let engine = desktop.engine.as_ref();
+        let folder = |id| engine.map(|e| e.item_dir(id));
+        let update = thumbs::update(data, &listed.collect::<Vec<_>>(), folder)?;
+        if update.changed {
+            core.saved.thumbs = now_ms();
+        }
+        update.missing
+    } else {
+        0
+    };
     // Another command may finish before the plugin looks: name the last few.
     core.saved.requests.insert(0, args.request.clone());
     core.saved.requests.truncate(10);
@@ -226,6 +251,8 @@ fn run(args: &Args) -> std::io::Result<()> {
     store::save(data, "removed.json", &core.removed)?;
 
     let (played, total) = core.progress();
+    let steam = &core.saved.steam;
+    let signed_in = steam::is_signed_in();
     let known = current.and_then(|id| core.library.get(id));
     let status = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -263,6 +290,16 @@ fn run(args: &Args) -> std::io::Result<()> {
         "pending": core.pending().map(|r| json!({
             "id": r.id.to_string(), "title": r.title, "deadline": r.deadline,
         })).collect::<Vec<_>>(),
+        "thumbs": { "at": core.saved.thumbs, "missing": missing },
+        "steam": {
+            "enabled": core.options.steam_favorites,
+            "open": signed_in,
+            // The plugin then sends the `favorites` command.
+            "due": core.options.steam_favorites && signed_in && steam.is_due(now_ms()),
+            "synced": steam.synced,
+            "waiting": steam.waiting(),
+            "error": steam.error,
+        },
         "favorites": core.favorites.iter().rev().take(LIST).map(|f| json!({
             "id": f.id.to_string(), "title": f.title,
         })).collect::<Vec<_>>(),

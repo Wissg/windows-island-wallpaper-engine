@@ -1,6 +1,6 @@
 // Draws the shared status and sends commands. The countdown only ticks while
 // this page is open.
-import { readPreview, run, shared } from "./helper.js";
+import { readPreview, readThumbs, run, shared } from "./helper.js";
 import { formatLeft, holdOf, stepInterval } from "./timer.js";
 
 await island.ready;
@@ -21,6 +21,7 @@ const ICONS = {
 	locate: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 	lists: '<path d="M4 6h16M4 12h16M4 18h10"/>',
 	unsubscribe: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+	favorites: '<path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5"/>',
 	back: '<path d="m15 5-7 7 7 7"/>',
 };
 
@@ -43,6 +44,7 @@ for (const name of ["previous", "pause", "skip", "favorite", "pin", "mute", "ico
 $("undo").onclick = () => press("undo");
 $("again").onclick = () => press("sync");
 $("get").onclick = () => island.openUrl(HELPER_PAGE);
+$("favorites").onclick = () => press("favorites");
 $("back").onclick = () => open(null);
 for (const tab of document.querySelectorAll(".tab")) tab.onclick = () => open(tab.dataset.list);
 for (const [id, up] of [["less", false], ["more", true]]) {
@@ -77,6 +79,56 @@ async function picture(id) {
 	if (id !== pictured) return;
 	$("preview").hidden = !url;
 	if (url) $("preview").src = url;
+}
+
+let thumbs = {};
+let thumbsAt = 0;
+let filling = false;
+/** Loads the lists' pictures; the helper makes a few per run. */
+async function fillThumbs() {
+	if (filling) return;
+	filling = true;
+	while (list) {
+		const { at, missing } = shared().status?.thumbs ?? {};
+		if (at && at !== thumbsAt) {
+			thumbsAt = at;
+			thumbs = await readThumbs();
+			render();
+		}
+		if (!missing || !(await run("sync"))) break;
+	}
+	filling = false;
+}
+
+/** A wallpaper's round picture, or its first letter. */
+function thumb(item) {
+	const el = document.createElement("span");
+	el.className = "thumb";
+	el.setAttribute("aria-hidden", "true");
+	if (thumbs[item.id]) {
+		const img = document.createElement("img");
+		img.alt = "";
+		img.src = thumbs[item.id];
+		el.append(img);
+	} else {
+		el.textContent = [...item.title][0]?.toUpperCase() ?? "";
+	}
+	return el;
+}
+
+/** Where the favorites stand with Steam. */
+function renderSteam(steam) {
+	const shown = list === "favorites" && !!steam?.enabled;
+	$("steam").hidden = $("favorites").hidden = !shown;
+	if (!shown) return;
+	icon($("favorites"), "favorites", t("action.favorites"));
+	$("favorites").disabled = busy > 0;
+	$("steam").textContent = !steam.open
+		? t("panel.steamClosed")
+		: steam.error
+			? t(`notice.${steam.error}`)
+			: t(steam.synced && !steam.waiting ? "panel.steamSynced" : "panel.steamWaiting");
+	$("steam").title = $("steam").textContent;
 }
 
 function render() {
@@ -158,10 +210,14 @@ function renderList(status) {
 		tab.textContent = t(`panel.${tab.dataset.list}`);
 		tab.setAttribute("aria-pressed", String(tab.dataset.list === list));
 	}
+	renderSteam(status?.steam);
+	void fillThumbs();
 	const items = status?.[list] ?? [];
+	const scrolled = $("rows").scrollTop;
 	$("rows").replaceChildren(
 		...items.map((item) => {
 			const row = document.createElement("li");
+			row.append(thumb(item));
 			// Titles come from strangers: always as text.
 			const add = (tag, text, className, onclick, label) => {
 				const el = document.createElement(tag);
@@ -192,6 +248,7 @@ function renderList(status) {
 		empty.textContent = t("panel.empty");
 		$("rows").append(empty);
 	}
+	$("rows").scrollTop = scrolled;
 }
 
 let committing = false;

@@ -1,7 +1,7 @@
 {
 	"$schema": "https://raw.githubusercontent.com/HeyyCzer/windows-island/main/packages/plugin-sdk/plugin.schema.json",
 	"id": "wallpaper-engine",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"sdk": "1.2",
 	"name": "meta.name",
 	"description": "meta.description",
@@ -120,6 +120,13 @@
 			"unit": "units.sec"
 		},
 		{
+			"key": "steam-favorites",
+			"type": "boolean",
+			"label": "settings.steamFavorites",
+			"description": "settings.steamFavoritesDesc",
+			"default": true
+		},
+		{
 			"key": "folder",
 			"type": "string",
 			"label": "settings.folder",
@@ -143,6 +150,7 @@
 		"launch:$LOCALAPPDATA/WallpaperIsland/wallpaper-island.exe",
 		"fs:read:$LOCALAPPDATA/WallpaperIsland/status.json",
 		"fs:read:$LOCALAPPDATA/WallpaperIsland/preview.txt",
+		"fs:read:$LOCALAPPDATA/WallpaperIsland/thumbs.json",
 		"open-url"
 	]
 }

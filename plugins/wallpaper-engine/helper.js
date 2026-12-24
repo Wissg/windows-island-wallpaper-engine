@@ -5,7 +5,7 @@ const DIR = "$LOCALAPPDATA/WallpaperIsland";
 const EXE = `${DIR}/wallpaper-island.exe`;
 const TIMEOUT = 40_000;
 /** Commands that came after the first helper. The plugin updates by itself, the helper doesn't. */
-const SINCE = { locate: "0.2.0" };
+const SINCE = { locate: "0.2.0", favorites: "0.3.0" };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();
@@ -25,6 +25,8 @@ export function run(command) {
 		try {
 			const status = await launch(command);
 			await share({ status, error: null });
+			// Favorites changed here, or it's time to look for changes on Steam.
+			if (status.steam?.due && command !== "favorites") void run("favorites");
 			return status;
 		} catch (e) {
 			console.warn("[wallpaper-engine]", e);
@@ -62,6 +64,10 @@ async function launch(command) {
 	}
 	throw new Error("the helper didn't answer");
 }
+
+/** Small pictures for the lists: `data:` URLs by wallpaper id. */
+export const readThumbs = () =>
+	island.fs.readText(`${DIR}/thumbs.json`).then(JSON.parse).catch(() => ({}));
 
 /** The current wallpaper's picture, as a `data:` URL, or "". */
 export const readPreview = () => island.fs.readText(`${DIR}/preview.txt`).catch(() => "");

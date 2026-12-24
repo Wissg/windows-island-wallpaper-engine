@@ -4,7 +4,7 @@ A plugin for [Island for Windows](https://github.com/HeyyCzer/windows-island) th
 
 - **Timer**: a new wallpaper every 1 to 120 minutes (5 by default), with a countdown, pause, next and previous.
 - **Shuffle without repeats**: everything plays once before anything comes back, also across restarts.
-- **Favorites**: play everything, only favorites, or everything with favorites more often.
+- **Favorites**: play everything, only favorites, or everything with favorites more often. They are the same ones as in Wallpaper Engine.
 - **Keep** a wallpaper on screen, **mute** wallpapers, **hide desktop icons**, **open its folder** in File Explorer.
 - **Unsubscribe** with an undo. A removed wallpaper never plays again.
 - **Filters**: type, age rating, tags, monitor.
@@ -46,6 +46,7 @@ Keep, folder, mute, icons and undo have none until you pick one.
 ## Good to know
 
 - **Unsubscribing.** By default the plugin opens the wallpaper's Steam page once the undo time is over, and you click Unsubscribe there. "Unsubscribe right away" asks your running Steam through the Steamworks library that comes with Wallpaper Engine. It needs no password or API key. While it does, Steam shows Wallpaper Engine as running for a second.
+- **Favorites** are shared with your Steam account, where Wallpaper Engine keeps its own: a star here shows up there, and the other way around. This goes through the same library, right after you change one here and once an hour, while Steam is open; each time, Steam shows Wallpaper Engine as running for a moment. The first time, both sides get everything. Depending on your Steam privacy settings, others may see your favorites on your profile. Turn it off with "Share favorites with Steam".
 - **Undo** lasts 5 to 10 seconds with the panel open. With the island closed it can last up to 30 seconds: that's the island's shortest timer.
 - **Pausing or muting during games.** The plugin only holds back the next switch. Wallpaper Engine does the rest itself: Settings → Performance → "Other application fullscreen".
 - **Wallpapers on another drive.** When the drive isn't there, the plugin says so, stops the countdown and looks again every 2 minutes. Favorites and progress are kept.
@@ -57,7 +58,7 @@ Keep, folder, mute, icons and undo have none until you pick one.
 | Permission | Why |
 |---|---|
 | Run `wallpaper-island.exe` | The helper |
-| Read its `status.json` and `preview.txt` | What it answers, and the current wallpaper's picture |
+| Read its `status.json`, `preview.txt` and `thumbs.json` | What it answers, and the wallpapers' pictures |
 | Open links | The "Get the helper" button |
 
 ## Development
