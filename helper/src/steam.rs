@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::Deserialize;
+use serde_json::Value;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -22,12 +23,16 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PWSTR, w};
 
+use crate::settings::{self, Values};
+
 /// Wallpaper Engine on Steam.
 const APP_ID: &str = "431960";
 /// The program of Wallpaper Engine's own window.
 pub const WINDOW: &str = "wallpaperui.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long its window may take to pick a wallpaper.
+const REVEAL_TIMEOUT: Duration = Duration::from_secs(3);
 
 // Finding things
 
@@ -45,6 +50,7 @@ pub fn find_engine(custom: Option<&Path>) -> Option<Engine> {
     custom
         .and_then(|dir| engine_in(dir).or_else(|| engine_of_steam(dir)))
         .or_else(|| engine_of_steam(&steam_path()?))
+        .map(Engine::exact)
 }
 
 fn engine_in(dir: &Path) -> Option<Engine> {
@@ -249,12 +255,29 @@ impl Engine {
         self.dir.join(r"bin\steam_api64.dll")
     }
 
-    /// The exe of this copy, when it is running.
-    fn running_exe(&self) -> Option<PathBuf> {
+    /// The same folders, written the way Wallpaper Engine does: its window only
+    /// recognizes a wallpaper when every letter of its path is the same, and
+    /// Steam's own notes have them all in lower case.
+    fn exact(self) -> Self {
+        let config = std::fs::read_to_string(self.dir.join("config.json")).unwrap_or_default();
+        let installed = serde_json::from_str::<Installed>(&config).ok();
+        let dir = installed.map(|i| PathBuf::from(i.dir.replace('/', r"\")));
+        dir.filter(|d| d.canonicalize().ok() == self.dir.canonicalize().ok())
+            .and_then(|d| engine_in(&d))
+            .unwrap_or(self)
+    }
+
+    /// The number of its process, when it is running.
+    pub fn process(&self) -> Option<u32> {
+        self.running().map(|(id, _)| id)
+    }
+
+    /// The process of this copy and its exe, when it is running.
+    fn running(&self) -> Option<(u32, PathBuf)> {
         let dir = self.dir.canonicalize().ok()?;
         let here =
             |exe: &Path| exe.parent().and_then(|p| p.canonicalize().ok()) == Some(dir.clone());
-        find_process(&["wallpaper64.exe", "wallpaper32.exe"], here).map(|(_, exe)| exe)
+        find_process(&["wallpaper64.exe", "wallpaper32.exe"], here)
     }
 
     /// The process of its window, when that is open. It asks Steam for the
@@ -267,7 +290,7 @@ impl Engine {
     }
 
     pub fn is_running(&self) -> bool {
-        self.running_exe().is_some()
+        self.running().is_some()
     }
 
     pub fn item_dir(&self, id: u64) -> PathBuf {
@@ -277,10 +300,16 @@ impl Engine {
     /// Sends one `-control` command to the running copy. Nothing is sent when
     /// it isn't running: the command would be lost, or start a second copy.
     fn control(&self, args: &[&str]) -> Result<(), ControlError> {
-        let exe = self.running_exe().ok_or(ControlError::NotRunning)?;
+        self.send(args, "")
+    }
+
+    /// The same, with a last part that is passed on as it is, quotes included.
+    fn send(&self, args: &[&str], raw: &str) -> Result<(), ControlError> {
+        let (_, exe) = self.running().ok_or(ControlError::NotRunning)?;
         let mut child = Command::new(exe)
             .arg("-control")
             .args(args)
+            .raw_arg(raw)
             .current_dir(&self.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -300,15 +329,58 @@ impl Engine {
         Err(ControlError::Failed)
     }
 
-    pub fn open(&self, id: u64, monitors: &[u32]) -> Result<(), ControlError> {
+    /// `all`: these are all the monitors there are.
+    pub fn open(&self, id: u64, monitors: &[u32], all: bool) -> Result<(), ControlError> {
         let project = self.item_dir(id).join("project.json");
         if !project.is_file() {
             return Err(ControlError::Failed);
         }
-        let project = project.to_string_lossy();
+        // Its open window doesn't notice a new wallpaper, unless the window is
+        // the one to pick it. It does so for the monitor selected there.
+        let by_window = all && self.window().is_some();
+        if !by_window || monitors.len() > 1 {
+            self.open_file(&project, monitors)?;
+        }
+        if by_window {
+            self.control(&["revealWallpaper", "-id", &id.to_string()])?;
+            if monitors.len() == 1 && !self.wait_for(id, monitors[0]) {
+                self.open_file(&project, monitors)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn open_file(&self, file: &Path, monitors: &[u32]) -> Result<(), ControlError> {
+        let file = file.to_string_lossy();
         for monitor in monitors {
             let monitor = monitor.to_string();
-            self.control(&["openWallpaper", "-file", &project, "-monitor", &monitor])?;
+            self.control(&["openWallpaper", "-file", &file, "-monitor", &monitor])?;
+        }
+        Ok(())
+    }
+
+    /// Whether the monitor gets this wallpaper within a moment.
+    fn wait_for(&self, id: u64, monitor: u32) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < REVEAL_TIMEOUT {
+            let config = self.config().unwrap_or_default();
+            if config.file(monitor).and_then(workshop_id) == Some(id) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// Changes settings of what is on these monitors, until it is opened again.
+    pub fn apply(&self, values: &Values, monitors: &[u32]) -> Result<(), ControlError> {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let json = settings::to_argument(values);
+        for monitor in monitors {
+            let raw = format!("-properties RAW~({json})~END -monitor {monitor}");
+            self.send(&["applyProperties"], &raw)?;
         }
         Ok(())
     }
@@ -330,46 +402,86 @@ impl Engine {
         Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
     }
 
-    /// The wallpaper it has saved for a monitor. `None`: can't tell;
-    /// `Some(None)`: not a Workshop item. (`-control getWallpaper` prints
-    /// nothing when its output is captured.)
-    pub fn saved_wallpaper(&self, monitor: u32) -> Option<Option<u64>> {
+    /// What it has saved. (`-control getWallpaper` prints nothing when its
+    /// output is captured.)
+    pub fn config(&self) -> Option<Config> {
         let json = std::fs::read_to_string(self.dir.join("config.json")).ok()?;
-        let user = std::env::var("USERNAME").ok()?;
-        Some(workshop_id(&saved_file(&json, &user, monitor)?))
+        Config::parse(&json, &std::env::var("USERNAME").ok()?)
     }
 }
 
-/// Picks one value out of the big config without building all of it in memory.
-fn saved_file(json: &str, user: &str, monitor: u32) -> Option<String> {
-    #[derive(Deserialize)]
-    struct User {
-        general: General,
+#[derive(Deserialize)]
+struct Installed {
+    #[serde(rename = "?installdirectory")]
+    dir: String,
+}
+
+/// The parts of Wallpaper Engine's settings that matter here.
+#[derive(Default)]
+pub struct Config {
+    files: HashMap<String, Option<String>>,
+    /// By file, then by monitor.
+    properties: Value,
+    /// `fr-fr`, or Steam's name for it: `french`.
+    pub language: String,
+}
+
+impl Config {
+    /// The file it has saved for a monitor. `None`: can't tell.
+    pub fn file(&self, monitor: u32) -> Option<&str> {
+        self.files.get(&format!("Monitor{monitor}"))?.as_deref()
     }
-    #[derive(Deserialize)]
-    struct General {
-        wallpaperconfig: Wallpapers,
+
+    /// The settings of a wallpaper that were changed in Wallpaper Engine.
+    pub fn values(&self, id: u64, monitor: u32) -> Values {
+        let mut files = self.properties.as_object().into_iter().flatten();
+        let file = files.find(|(file, _)| workshop_id(file) == Some(id));
+        let values = file.and_then(|(_, all)| all[format!("Monitor{monitor}")].as_object());
+        values.cloned().unwrap_or_default()
     }
-    #[derive(Deserialize)]
-    struct Wallpapers {
-        selectedwallpapers: HashMap<String, Selected>,
+
+    fn parse(json: &str, user: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct User {
+            general: General,
+            #[serde(default)]
+            wproperties: Value,
+        }
+        #[derive(Deserialize)]
+        struct General {
+            wallpaperconfig: Wallpapers,
+            #[serde(default)]
+            user: Value,
+        }
+        #[derive(Deserialize)]
+        struct Wallpapers {
+            selectedwallpapers: HashMap<String, Selected>,
+        }
+        #[derive(Deserialize)]
+        struct Selected {
+            file: Option<String>,
+        }
+        let users: HashMap<String, &serde_json::value::RawValue> =
+            serde_json::from_str(json).ok()?;
+        let mut users = users.iter();
+        let raw = users.find(|(name, _)| name.eq_ignore_ascii_case(user))?.1;
+        let user: User = serde_json::from_str(raw.get()).ok()?;
+        let general = user.general;
+        let selected = general.wallpaperconfig.selectedwallpapers;
+        let language = ["language", "steamlanguage"]
+            .iter()
+            .filter_map(|key| general.user[*key].as_str())
+            .find(|name| *name != "default");
+        Some(Self {
+            files: selected.into_iter().map(|(k, s)| (k, s.file)).collect(),
+            properties: user.wproperties,
+            language: language.unwrap_or_default().into(),
+        })
     }
-    #[derive(Deserialize)]
-    struct Selected {
-        file: Option<String>,
-    }
-    let users: HashMap<String, &serde_json::value::RawValue> = serde_json::from_str(json).ok()?;
-    let raw = users
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(user))?
-        .1;
-    let user: User = serde_json::from_str(raw.get()).ok()?;
-    let mut selected = user.general.wallpaperconfig.selectedwallpapers;
-    selected.remove(&format!("Monitor{monitor}"))?.file
 }
 
 /// `…/content/431960/<id>/…` → id
-fn workshop_id(file: &str) -> Option<u64> {
+pub fn workshop_id(file: &str) -> Option<u64> {
     let mut parts = file.split(['/', '\\']).skip_while(|p| *p != APP_ID);
     parts.next()?;
     parts.next()?.parse().ok()
@@ -458,10 +570,15 @@ mod tests {
 
     #[test]
     fn reads_the_wallpaper_on_screen() {
-        let json = r#"{"?installdirectory":"C:/x","Ana":{"general":{"browser":{"a":[1]},"wallpaperconfig":{"layout":0,"selectedwallpapers":{"Monitor0":{"file":"C:/s/workshop/content/431960/144/index.html"}}}},"z":1}}"#;
-        let file = saved_file(json, "ana", 0).unwrap();
-        assert_eq!(workshop_id(&file), Some(144));
-        assert_eq!(saved_file(json, "ana", 1), None);
+        let json = r#"{"?installdirectory":"C:/x","Ana":{"general":{"browser":{"a":[1]},"user":{"language":"default","steamlanguage":"french"},"wallpaperconfig":{"layout":0,"selectedwallpapers":{"Monitor0":{"file":"C:/s/workshop/content/431960/144/index.html"}}}},"wproperties":{"C:/s/workshop/content/431960/144/index.html":{"Monitor0":{"rate":50}}},"z":1}}"#;
+        let config = Config::parse(json, "ana").unwrap();
+        assert_eq!(config.file(0).and_then(workshop_id), Some(144));
+        assert_eq!(config.file(1), None);
+        assert_eq!(config.values(144, 0)["rate"], 50);
+        assert!(config.values(144, 1).is_empty() && config.values(1, 0).is_empty());
+        assert_eq!(config.language, "french");
+        let json = json.replace(r#""wproperties":{"#, r#""wproperties":null,"x":{"#);
+        assert!(Config::parse(&json, "Ana").is_some());
         assert_eq!(
             workshop_id("C:/me/projects/myprojects/x/project.json"),
             None

@@ -67,6 +67,8 @@ pub struct Options {
     pub unsubscribe: Method,
     /// Seconds.
     pub undo: u64,
+    /// Turn off Windows' own sounds for a moment at each change.
+    pub quiet: bool,
     /// Share favorites with the Steam account.
     #[serde(rename = "steam-favorites")]
     pub steam_favorites: bool,
@@ -92,6 +94,7 @@ impl Default for Options {
             fullscreen: true,
             unsubscribe: Method::Silent,
             undo: 8,
+            quiet: false,
             steam_favorites: true,
             folder: String::new(),
         }
@@ -156,6 +159,51 @@ pub struct Screen {
     /// It shows something that isn't from the Workshop.
     #[serde(skip)]
     pub external: bool,
+    pub play: Play,
+}
+
+/// Where a video is. Wallpaper Engine doesn't tell, so this goes by the clock.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Play {
+    /// It was at `offset` (in ms) at this time.
+    pub started: u64,
+    pub offset: u64,
+    /// The copy that starts elsewhere, when that is what is playing.
+    pub copy: Option<Copy>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Copy {
+    /// Of which wallpaper.
+    pub id: u64,
+    /// There are two files: one can be written while the other one plays.
+    pub slot: u8,
+}
+
+impl Play {
+    fn from_start(started: u64) -> Self {
+        Self {
+            started,
+            ..Self::default()
+        }
+    }
+
+    /// `rate`: 100 is the normal speed.
+    pub fn position(&self, now: u64, rate: u64, duration: u64) -> u64 {
+        let played = now.saturating_sub(self.started).saturating_mul(rate) / 100;
+        (self.offset + played) % duration.max(1)
+    }
+}
+
+/// What is known of a video's file, so it isn't read each time.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Video {
+    pub id: u64,
+    /// In ms.
+    pub duration: u64,
+    /// It can start elsewhere.
+    pub seekable: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -187,6 +235,10 @@ pub struct Saved {
     pub preview: Option<u64>,
     /// When `thumbs.json` last changed.
     pub thumbs: u64,
+    /// The last video that was on screen.
+    pub video: Option<Video>,
+    /// The process of Wallpaper Engine that has got the changed settings.
+    pub engine: Option<u32>,
     pub steam: SteamState,
     /// When an unsubscribe last failed although Steam was open.
     pub unsubscribe_failed: u64,
@@ -239,6 +291,14 @@ pub enum Command {
     /// Carries out the unsubscribes whose undo time is over.
     Commit,
     Reset,
+    /// Lists the wallpaper's settings; `main` does this and the next two.
+    Settings,
+    /// Changes some of them.
+    Set,
+    /// Puts all of them back to how the author made it.
+    Restore,
+    /// Goes to a moment of the video, in ms.
+    Seek(u64),
     /// Which screen the next commands are about, from 0.
     Screen(u64),
     /// Unsubscribes from any wallpaper, on screen or not.
@@ -271,10 +331,14 @@ impl Command {
             "undo" => Self::Undo,
             "commit" => Self::Commit,
             "reset" => Self::Reset,
+            "settings" => Self::Settings,
+            "set" => Self::Set,
+            "restore" => Self::Restore,
             _ => {
                 let (name, id) = text.split_once(':')?;
                 let id = id.parse().ok()?;
                 match name {
+                    "seek" => Self::Seek(id),
                     "screen" => Self::Screen(id),
                     "remove" => Self::Remove(id),
                     "show" => Self::Show(id),
@@ -299,6 +363,16 @@ pub trait Desktop {
     /// Wallpaper Engine is running.
     fn running(&self) -> bool;
     fn open(&mut self, screen: usize, id: u64) -> bool;
+    /// Opens a copy of a video that starts at `ms`. `playing`: the copy to
+    /// leave alone.
+    fn seek(
+        &mut self,
+        screen: usize,
+        id: u64,
+        ms: u64,
+        playing: Option<Copy>,
+    ) -> Result<Copy, &'static str>;
+    fn now(&self) -> u64;
     fn mute(&mut self, on: bool) -> bool;
     fn hide_icons(&mut self, on: bool) -> bool;
     fn start_engine(&mut self);
@@ -435,20 +509,29 @@ impl Core {
     }
 
     /// What Wallpaper Engine says is showing (`None`: not a Workshop item),
-    /// from a config file written at `modified`.
-    pub fn observe(&mut self, screen: usize, id: Option<u64>, modified: u64) {
+    /// from a config file written at `modified`. Returns whether that is new.
+    /// `copy`: it is a copy that starts elsewhere.
+    pub fn observe(&mut self, screen: usize, id: Option<u64>, copy: bool, modified: u64) -> bool {
         if modified <= self.saved.last_open + STALE_CONFIG {
-            return;
+            return false;
         }
         let shown = &mut self.saved.screens[screen];
         shown.external = id.is_none();
         // Changed in Wallpaper Engine's own window: follow it.
         if let Some(id) = id.filter(|id| Some(*id) != shown.history.current()) {
             shown.history.push(id);
+            shown.play = Play::from_start(modified);
             if self.can_play(id) {
                 shuffle::mark(&mut self.saved.played[self.options.mode as usize], id);
             }
+            return true;
         }
+        // Opened again over there.
+        if shown.play.copy.is_some() && !copy {
+            shown.play = Play::from_start(modified);
+            return true;
+        }
+        false
     }
 
     /// Steam's own list was read: an unsubscribe on the item's page worked.
@@ -478,7 +561,12 @@ impl Core {
 
     pub fn run(&mut self, command: Command, desktop: &mut impl Desktop) {
         match command {
-            Command::Sync | Command::Favorites | Command::Thumbs => {}
+            Command::Sync
+            | Command::Favorites
+            | Command::Thumbs
+            | Command::Settings
+            | Command::Set
+            | Command::Restore => {}
             Command::Start => {
                 for r in &mut self.removed {
                     match r.status {
@@ -538,6 +626,24 @@ impl Core {
                     self.here_mut().history.push(id);
                 } else {
                     self.say("openFailed", true);
+                }
+            }
+            Command::Seek(ms) => {
+                if !self.ready(desktop) {
+                    return;
+                }
+                let Some(id) = self.on_screen() else { return };
+                let screen = self.saved.screen;
+                match desktop.seek(screen, id, ms, self.here().play.copy) {
+                    Ok(copy) => {
+                        self.saved.last_open = desktop.now();
+                        self.here_mut().play = Play {
+                            started: self.saved.last_open,
+                            offset: ms,
+                            copy: Some(copy),
+                        };
+                    }
+                    Err(key) => self.say(key, true),
                 }
             }
             Command::Pause => self.saved.paused = !self.saved.paused,
@@ -670,8 +776,9 @@ impl Core {
     fn open(&mut self, screen: usize, id: u64, desktop: &mut impl Desktop) -> bool {
         let ok = desktop.open(screen, id);
         if ok {
-            self.saved.last_open = self.now;
+            self.saved.last_open = desktop.now();
             self.saved.screens[screen].external = false;
+            self.saved.screens[screen].play = Play::from_start(self.saved.last_open);
         }
         ok
     }
@@ -777,6 +884,8 @@ mod tests {
     use super::*;
     use crate::library::{Entry, Kind, Rating};
 
+    const NOW: u64 = 1_000_000;
+
     #[derive(Default)]
     struct Fake {
         stopped: bool,
@@ -796,6 +905,20 @@ mod tests {
             self.calls.push(format!("open {id}"));
             self.opened.push(screen);
             !self.broken.contains(&id)
+        }
+        fn seek(
+            &mut self,
+            _screen: usize,
+            id: u64,
+            ms: u64,
+            playing: Option<Copy>,
+        ) -> Result<Copy, &'static str> {
+            self.calls.push(format!("seek {id} {ms}"));
+            let slot = playing.map_or(0, |copy| 1 - copy.slot);
+            Ok(Copy { id, slot })
+        }
+        fn now(&self) -> u64 {
+            NOW
         }
         fn mute(&mut self, on: bool) -> bool {
             self.calls.push(format!("mute {on}"));
@@ -853,7 +976,7 @@ mod tests {
             count: 1,
             notice: None,
             deferred: false,
-            now: 1_000_000,
+            now: NOW,
             rng: fastrand::Rng::with_seed(7),
         }
     }
@@ -872,6 +995,23 @@ mod tests {
         assert_ne!(c.current(), last);
         c.run(Command::Skip, &mut d);
         assert_eq!(c.current(), last);
+    }
+
+    #[test]
+    fn a_video_goes_on_from_where_it_was_put() {
+        let (mut c, mut d) = (core(3), Fake::default());
+        c.run(Command::Skip, &mut d);
+        assert_eq!(c.here().play, Play::from_start(NOW));
+        c.run(Command::Seek(50_000), &mut d);
+        c.run(Command::Seek(60_000), &mut d);
+        let play = c.here().play;
+        let id = c.current().unwrap();
+        assert_eq!(play.copy, Some(Copy { id, slot: 1 }), "never the same file");
+        assert_eq!(play.position(NOW + 5_000, 100, 90_000), 65_000);
+        assert_eq!(play.position(NOW + 5_000, 200, 90_000), 70_000);
+        assert_eq!(play.position(NOW + 40_000, 100, 90_000), 10_000, "a loop");
+        c.run(Command::Skip, &mut d);
+        assert_eq!(c.here().play.copy, None);
     }
 
     #[test]
@@ -969,13 +1109,13 @@ mod tests {
         let (mut c, mut d) = (core(5), Fake::default());
         c.run(Command::Skip, &mut d);
         let shown = c.current();
-        c.observe(0, Some(99), c.now + 1_000);
+        c.observe(0, Some(99), false, c.now + 1_000);
         assert_eq!(c.current(), shown, "the config may lag behind");
-        c.observe(0, Some(3), c.now + 5_000);
+        c.observe(0, Some(3), false, c.now + 5_000);
         assert_eq!(c.current(), Some(3));
         c.run(Command::Favorite, &mut d);
         assert!(c.is_favorite(3));
-        c.observe(0, None, c.now + 9_000);
+        c.observe(0, None, false, c.now + 9_000);
         c.run(Command::Unsubscribe, &mut d);
         assert_eq!(c.notice.unwrap().key, "notWorkshop");
         assert!(c.removed.is_empty());
@@ -1070,7 +1210,7 @@ mod tests {
         assert_eq!(c.current(), shown, "already fine");
 
         // Something of the user's own: nobody knows what it is.
-        c.observe(0, None, c.now + 9_000);
+        c.observe(0, None, false, c.now + 9_000);
         c.run(Command::Discreet, &mut d);
         c.run(Command::Discreet, &mut d);
         assert!(!c.here().external);

@@ -1,7 +1,8 @@
 // Draws the shared status and sends commands. The countdown only ticks while
 // this page is open.
 import { HELPER, older, readPreview, readThumbs, run, shared } from "./helper.js";
-import { formatLeft, holdOf, stepInterval } from "./timer.js";
+import { applies, formatNumber, fromHsv, positionOf, toCss, toHsv } from "./settings.js";
+import { formatLeft, formatTime, holdOf, stepInterval } from "./timer.js";
 
 await island.ready;
 
@@ -22,6 +23,8 @@ const ICONS = {
 	locate: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
 	lists: '<path d="M4 6h16M4 12h16M4 18h10"/>',
 	unsubscribe: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
+	settings: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+	tools: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/>',
 	eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
 	eyeOff: '<path d="M4 4l16 16M9.5 5.3A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3 3.7M6 7.5A17 17 0 0 0 2 12s4 7 10 7a10 10 0 0 0 4-.9M10 10a3 3 0 0 0 4 4"/>',
 	each: '<path d="M3 5h8v9H3zM13 5h8v9h-8zM6 19h2M16 19h2"/>',
@@ -38,30 +41,52 @@ function icon(button, name, label) {
 // ── Building the page ──────────────────────────────────────────────────────
 
 const buttons = {};
-for (const name of ["previous", "pause", "skip", "favorite", "pin", "mute", "icons", "locate", "lists", "unsubscribe"]) {
+/** Buttons that open a page instead of sending a command. */
+const PAGES = { lists: "favorites", settings: "settings", tools: "tools" };
+function build(name, className, parent) {
 	const button = document.createElement("button");
-	button.className = name === "unsubscribe" ? "icon danger" : "icon";
-	button.onclick = () => (name === "lists" ? open("favorites") : press(name));
-	$("buttons").append(button);
+	button.className = className;
+	button.onclick = () => (PAGES[name] ? open(PAGES[name]) : press(name));
+	parent.append(button);
 	buttons[name] = button;
 }
+// What moves through the wallpapers, then what is about this one.
+for (const group of [
+	["previous", "pause", "skip"],
+	["favorite", "pin", "settings", "unsubscribe", "tools"],
+]) {
+	const part = document.createElement("div");
+	for (const name of group) build(name, name === "unsubscribe" ? "icon danger" : "icon", part);
+	$("buttons").append(part);
+}
+for (const name of ["mute", "icons", "locate", "lists"]) build(name, "tile", $("tiles"));
 $("undo").onclick = $("undo-row").onclick = () => press("undo");
 $("discreet").onclick = () => press("discreet");
 $("update").onclick = () => island.openUrl(HELPER_FILE);
 $("again").onclick = () => press("sync");
 $("get").onclick = () => island.openUrl(HELPER_PAGE);
 $("favorites").onclick = () => press("favorites");
-$("back").onclick = () => open(null);
+for (const back of document.querySelectorAll(".back")) back.onclick = () => open(null);
+$("restore").onclick = async () => {
+	unsent = {};
+	fillOptions((await run("restore"))?.settings);
+};
 for (const tab of document.querySelectorAll(".tab")) tab.onclick = () => open(tab.dataset.list);
 for (const [id, up] of [["less", false], ["more", true]]) {
 	$(id).onclick = () => island.settings.set("interval", stepInterval(island.settings.get("interval"), up));
 }
 
+/** The open page: "tools", "settings" or one of the lists. */
+let page = null;
+/** The open list. */
 let list = null;
 function open(name) {
-	list = name;
+	page = name;
+	list = name === "tools" || name === "settings" ? null : name;
+	if (name === "settings") $("options").replaceChildren();
+	options = null;
 	render();
-	$("rows").scrollTop = 0;
+	$("rows").scrollTop = $("options").scrollTop = 0;
 }
 
 /** What the last press had to say, until the next one. */
@@ -215,7 +240,9 @@ function renderSteam(steam) {
 function render() {
 	const { status, error } = shared();
 	$("problem").hidden = !error;
-	$("player").hidden = !!error || !!list;
+	$("player").hidden = !!error || !!page;
+	$("tools").hidden = !!error || page !== "tools";
+	$("settings").hidden = !!error || page !== "settings";
 	$("lists").hidden = !!error || !list;
 	if (error) {
 		$("problem-title").textContent = t(`helper.${error}`);
@@ -224,8 +251,10 @@ function render() {
 		$("again").textContent = t("action.retryHelper");
 		return;
 	}
+	for (const back of document.querySelectorAll(".back")) icon(back, "back", t("action.back"));
 	if (list) renderList(status);
 	else renderPlayer(status);
+	if (page === "settings") renderSettings(status);
 }
 
 function renderPlayer(status) {
@@ -256,19 +285,23 @@ function renderPlayer(status) {
 	icon(buttons.skip, "skip", t("action.skip"));
 	icon(buttons.locate, "locate", t("action.locate"));
 	icon(buttons.lists, "lists", t("action.lists"));
+	icon(buttons.settings, "settings", t("action.settings"));
+	icon(buttons.tools, "tools", t("action.tools"));
 	icon(buttons.unsubscribe, "unsubscribe", t("action.unsubscribe"));
 	toggle("pause", "resume", "pause", status?.paused, status?.paused ? "resume" : "pause");
 	toggle("favorite", "unfavorite", "favorite", current?.favorite);
 	toggle("pin", "unpin", "pin", status?.pinned);
 	toggle("mute", "unmute", "mute", status?.muted);
 	toggle("icons", "showIcons", "icons", status?.iconsHidden);
+	for (const tile of $("tiles").children) tile.append(tile.title);
+	$("tools-title").textContent = t("action.tools");
 	icon($("discreet"), status?.discreet ? "eyeOff" : "eye", t(`action.${status?.discreet ? "undiscreet" : "discreet"}`));
 	$("discreet").setAttribute("aria-pressed", String(!!status?.discreet));
 	$("discreet").disabled = !status || busy > 0;
 	renderScreens(status);
 	for (const button of Object.values(buttons)) button.disabled = !status || busy > 0;
 	buttons.previous.disabled ||= !status?.canGoBack;
-	for (const name of ["favorite", "pin", "locate", "unsubscribe"]) buttons[name].disabled ||= !current;
+	for (const name of ["favorite", "pin", "settings", "locate", "unsubscribe"]) buttons[name].disabled ||= !current;
 
 	icon($("less"), "back", t("action.less"));
 	$("less").textContent = "−";
@@ -298,11 +331,219 @@ function renderPlayer(status) {
 	$("undo").hidden = !pending;
 	$("undo").textContent = t("action.undo");
 	void picture(current?.id ?? null);
+	renderSeek();
 	void tick();
 }
 
+// ── Moving in a video ──────────────────────────────────────────────────────
+
+/** Where the user is dragging to, or what the helper is preparing. */
+let target = null;
+function renderSeek() {
+	const { status } = shared();
+	const video = status?.current?.video;
+	$("seek").hidden = !video?.duration;
+	if ($("seek").hidden) return;
+	const position = target ?? positionOf(video, status.at, Date.now());
+	const slider = $("moment");
+	slider.max = video.duration;
+	slider.value = position;
+	slider.disabled = !video.seekable || busy > 0;
+	slider.title = t(video.seekable ? "action.seek" : "panel.cantSeek");
+	slider.setAttribute("aria-label", slider.title);
+	slider.setAttribute("aria-valuetext", formatTime(position));
+	slider.style.setProperty("--done", `${(position / video.duration) * 100}%`);
+	$("position").textContent = formatTime(position);
+	$("duration").textContent = formatTime(video.duration);
+}
+$("moment").oninput = () => {
+	target = Number($("moment").value);
+	renderSeek();
+};
+$("moment").onchange = async () => {
+	target = Number($("moment").value);
+	// A large video takes a few seconds.
+	const slow = setTimeout(() => {
+		notice = { key: "preparing" };
+		render();
+	}, 900);
+	await press(`seek:${Math.round(target)}`);
+	clearTimeout(slow);
+	target = null;
+	renderSeek();
+};
+
+// ── The wallpaper's settings ───────────────────────────────────────────────
+
+/** The settings on the page: `{ id, rows, values }`. */
+let options = null;
+let asking = false;
+/** Changes for the helper, while it is still busy with the ones before. */
+let unsent = {};
+let sending = false;
+
+async function send(key, value) {
+	options.values[key] = value;
+	unsent[key] = value;
+	showOptions();
+	if (sending) return;
+	sending = true;
+	while (Object.keys(unsent).length) {
+		const values = unsent;
+		unsent = {};
+		await run("set", values);
+	}
+	sending = false;
+}
+
+function renderSettings(status) {
+	const id = status?.current?.id;
+	$("settings-title").textContent = status?.current?.title ?? t("panel.none");
+	$("restore").textContent = t("action.restore");
+	$("restore").hidden = !options?.rows.length;
+	// Another wallpaper came up: these aren't its settings.
+	if (asking || !id || options?.id === id) return;
+	asking = true;
+	unsent = {};
+	run("settings").then((answer) => {
+		asking = false;
+		const settings = answer?.settings;
+		if (page !== "settings") return;
+		if (settings) fillOptions(settings);
+		else fillOptions({ id, list: [] }, answer?.notice);
+	});
+}
+
+function element(tag, className, parent) {
+	const el = document.createElement(tag);
+	if (className) el.className = className;
+	parent?.append(el);
+	return el;
+}
+
+function range(parent, { min, max, step, label }, value, oninput) {
+	const input = element("input", "", parent);
+	input.type = "range";
+	Object.assign(input, { min, max, step });
+	input.setAttribute("aria-label", label);
+	const show = (n) => {
+		input.value = n;
+		input.style.setProperty("--done", `${((n - min) / (max - min)) * 100}%`);
+	};
+	show(value);
+	input.oninput = () => {
+		show(input.value);
+		oninput(Number(input.value));
+	};
+	return input;
+}
+
+function fillOptions(settings, problem) {
+	if (!settings) return;
+	const { id, list } = settings;
+	options = { id, rows: [], values: Object.fromEntries(list.map((s) => [s.key, s.value])) };
+	// Labels come from strangers: always as text.
+	options.rows = list.map((setting) => {
+		const row = element("div", `option ${setting.type}`);
+		const label = element("span", "label", row);
+		label.textContent = label.title = setting.label;
+		if (setting.type !== "heading") CONTROLS[setting.type](row, setting);
+		return { row, when: setting.when };
+	});
+	$("options").replaceChildren(...options.rows.map((r) => r.row));
+	if (!list.length) {
+		const empty = element("div", "option heading", $("options"));
+		empty.textContent = t(problem ? `notice.${problem.key}` : "panel.noSettings");
+	}
+	$("restore").hidden = !list.length;
+	showOptions();
+}
+
+/** Only the settings that do something with the others as they are. */
+function showOptions() {
+	for (const { row, when } of options.rows) row.hidden = !applies(when, options.values);
+}
+
+/** Opens or closes what is below a row; it is made when it is needed. */
+function drawer(row, button, fill) {
+	button.setAttribute("aria-expanded", "false");
+	button.onclick = () => {
+		const on = row.classList.toggle("open");
+		button.setAttribute("aria-expanded", String(on));
+		if (on) fill(element("div", "drawer", row));
+		else row.querySelector(".drawer").remove();
+	};
+}
+
+const CONTROLS = {
+	toggle(row, { key, label, value }) {
+		const button = element("button", "switch", row);
+		button.setAttribute("role", "switch");
+		button.setAttribute("aria-label", label);
+		button.setAttribute("aria-checked", String(value));
+		button.onclick = () => {
+			const on = !options.values[key];
+			button.setAttribute("aria-checked", String(on));
+			void send(key, on);
+		};
+	},
+	slider(row, setting) {
+		const output = document.createElement("output");
+		output.textContent = formatNumber(setting.value, setting.step);
+		range(row, setting, setting.value, (value) => {
+			output.textContent = formatNumber(value, setting.step);
+			void send(setting.key, value);
+		});
+		row.append(output);
+	},
+	choice(row, { key, options: choices }) {
+		const button = element("button", "chip", row);
+		const show = () => {
+			button.textContent = choices.find((c) => c.value === options.values[key])?.label ?? "…";
+		};
+		drawer(row, button, (box) => {
+			for (const choice of choices) {
+				const chip = element("button", "chip", box);
+				chip.textContent = choice.label;
+				chip.setAttribute("aria-pressed", String(choice.value === options.values[key]));
+				chip.onclick = () => {
+					for (const other of box.children) other.setAttribute("aria-pressed", String(other === chip));
+					void send(key, choice.value);
+					show();
+				};
+			}
+		});
+		show();
+	},
+	color(row, { key, label, value }) {
+		const button = element("button", "swatch", row);
+		button.setAttribute("aria-label", label);
+		button.style.background = toCss(value);
+		drawer(row, button, (box) => {
+			const parts = toHsv(options.values[key]);
+			for (const [i, name, max] of [[0, "hue", 359], [1, "saturation", 100], [2, "brightness", 100]]) {
+				const line = element("label", "", box);
+				line.append(t(`color.${name}`));
+				range(line, { min: 0, max, step: 1, label: `${label}: ${t(`color.${name}`)}` }, parts[i], (n) => {
+					parts[i] = n;
+					const color = fromHsv(parts);
+					button.style.background = toCss(color);
+					void send(key, color);
+				});
+			}
+		});
+	},
+	text(row, { key, label, value }) {
+		const input = element("input", "", row);
+		input.type = "text";
+		input.maxLength = 500;
+		input.value = value;
+		input.setAttribute("aria-label", label);
+		input.onchange = () => void send(key, input.value);
+	},
+};
+
 function renderList(status) {
-	icon($("back"), "back", t("action.back"));
 	for (const tab of document.querySelectorAll(".tab")) {
 		tab.textContent = t(`panel.${tab.dataset.list}`);
 		tab.setAttribute("aria-pressed", String(tab.dataset.list === list));
@@ -358,7 +599,10 @@ let committing = false;
 async function tick() {
 	const { status, memo } = shared();
 	if (!status) return;
-	if (!list) await countDown(status, memo);
+	if (!page) {
+		if (target === null) renderSeek();
+		await countDown(status, memo);
+	}
 
 	// The island's alarms take 30 s at least: while it's open, the undo time
 	// ends when it says it does.
@@ -377,7 +621,6 @@ async function countDown(status, memo) {
 	const left = alarm ? alarm.due - Date.now() : (memo?.held ?? total / 1000) * 1000;
 	$("left").classList.toggle("text", !!hold);
 	$("left").textContent = !hold ? formatLeft(left) : user ? t(`hold.${hold}`) : "";
-	$("fill").style.transform = `scaleX(${Math.min(1, Math.max(0, 1 - left / total))})`;
 }
 setInterval(tick, 1000);
 

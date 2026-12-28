@@ -5,6 +5,8 @@ A plugin for [Island for Windows](https://github.com/HeyyCzer/windows-island) th
 - **Timer**: a new wallpaper every 1 to 120 minutes (5 by default), with a countdown, pause, next and previous.
 - **Shuffle without repeats**: everything plays once before anything comes back, also across restarts.
 - **Favorites**: play everything, only favorites, or everything with favorites more often. They are the same ones as in Wallpaper Engine.
+- **Go to any moment of a video**, like in a video player.
+- **Settings**: change the wallpaper's own settings (colors, speed, clock…) without opening Wallpaper Engine.
 - **Keep** a wallpaper on screen, **mute** wallpapers, **hide desktop icons**, **open its folder** in File Explorer.
 - **Unsubscribe** with an undo. A removed wallpaper never plays again.
 - **Discreet mode**: one press, and only wallpapers rated Everyone show up, on screen and in the lists.
@@ -54,7 +56,10 @@ Keep, folder, mute, icons and undo have none until you pick one.
 - **Discreet mode** goes by the age rating that authors give their own wallpapers, so a wrong one can slip through.
 - **A wallpaper on each monitor.** The panel shows a round picture per monitor when there are several: pick the one that the buttons and shortcuts are about. The timer changes them all.
 - **Disk space** uses the sizes that Steam keeps. After an unsubscribe, Steam frees the space itself, sometimes only later.
+- **Silent changes.** Windows sometimes beeps while Wallpaper Engine loads a wallpaper, mostly when you change quickly. "Silent changes" turns off "System sounds" in the volume mixer for about a second each time; a notification at that very moment is silent too. It's off by default.
 - **Undo** lasts 5 to 10 seconds with the panel open. With the island closed it can last up to 30 seconds: that's the island's shortest timer.
+- **Going to a moment of a video.** Wallpaper Engine has no command for it, so the helper gives it a copy of the MP4 that starts there and then goes on from the beginning. Nothing is encoded again, and the copy is removed once another wallpaper plays. It takes about a second, longer for a large video on a hard drive. Not above 2 GB, and only for MP4. Where the video is now is worked out from the clock: when Wallpaper Engine pauses it, for a fullscreen app for example, the bar runs ahead until you pick a moment again.
+- **Settings** changed here are kept by the plugin and applied each time the wallpaper comes up. Wallpaper Engine's window doesn't show them, and a later change made there wins. Wallpaper Engine can't flip or filter videos this way, so these two are missing for them.
 - **Pausing or muting during games.** The plugin only holds back the next switch. Wallpaper Engine does the rest itself: Settings → Performance → "Other application fullscreen".
 - **Wallpapers on another drive.** When the drive isn't there, the plugin says so, stops the countdown and looks again every 2 minutes. Favorites and progress are kept.
 - **Application wallpapers** are programs made by strangers: they're off by default.

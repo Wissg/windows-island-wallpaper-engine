@@ -5,10 +5,14 @@
 //! are known, a run that finds nothing changed doesn't list the folder at all.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{steam, store};
 
@@ -169,9 +173,11 @@ struct Project {
     contentrating: Option<String>,
     tags: Option<Vec<String>>,
     preview: Option<String>,
+    file: Option<String>,
 }
 
-fn read_project(dir: &Path) -> Option<Project> {
+/// A wallpaper's `project.json`, whole or only some of it.
+pub fn read_project<T: DeserializeOwned>(dir: &Path) -> Option<T> {
     let bytes = std::fs::read(dir.join("project.json")).ok()?;
     let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     // Some authors' files have invalid UTF-8 in the title.
@@ -212,7 +218,7 @@ fn named<T: Copy>(all: &[(T, &str)], name: Option<&str>) -> Option<T> {
 
 impl Cached {
     fn read(dir: &Path, id: u64, mtime: u64) -> Self {
-        let p = read_project(dir).unwrap_or_default();
+        let p: Project = read_project(dir).unwrap_or_default();
         let title = p.title.unwrap_or_default();
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         Self {
@@ -340,7 +346,52 @@ fn build(items: Vec<Cached>) -> Library {
 /// The wallpaper's preview picture. `project.json` is downloaded content, so
 /// only a plain path inside the wallpaper's own folder is accepted.
 pub fn preview_path(dir: &Path) -> Option<PathBuf> {
-    safe_child(dir, &read_project(dir)?.preview?)
+    safe_child(dir, &read_project::<Project>(dir)?.preview?)
+}
+
+/// Whether a scene follows the mouse. When its package can't be read: maybe.
+pub fn has_parallax(dir: &Path) -> bool {
+    let scene = File::open(dir.join("scene.pkg")).ok().and_then(read_scene);
+    let parallax = scene.map(|s| s["general"]["cameraparallax"].clone());
+    parallax.is_none_or(|p| p == true || p["value"] == true)
+}
+
+/// `scene.json` out of a package: its version, then the names, places and sizes
+/// of its files, then the files.
+fn read_scene(file: File) -> Option<Value> {
+    let mut file = BufReader::new(file);
+    let number = |file: &mut BufReader<File>| {
+        let mut bytes = [0; 4];
+        file.read_exact(&mut bytes).ok()?;
+        Some(u32::from_le_bytes(bytes))
+    };
+    let text = |file: &mut BufReader<File>, len: u32| {
+        // Longer is damage.
+        let mut bytes = vec![0; Some(len).filter(|n| *n < 4096)? as usize];
+        file.read_exact(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let len = number(&mut file)?;
+    text(&mut file, len)?;
+    let mut found = None;
+    for _ in 0..number(&mut file)? {
+        let len = number(&mut file)?;
+        let name = text(&mut file, len)?;
+        let place = (number(&mut file)?, number(&mut file)?);
+        if name == b"scene.json" {
+            found = Some(place);
+        }
+    }
+    let (at, size) = found.filter(|(_, size)| *size < 64 << 20)?;
+    file.seek_relative(at.into()).ok()?;
+    let mut json = vec![0; size as usize];
+    file.read_exact(&mut json).ok()?;
+    serde_json::from_slice(&json).ok()
+}
+
+/// The file that a wallpaper shows, like a video.
+pub fn media_path(dir: &Path) -> Option<PathBuf> {
+    safe_child(dir, &read_project::<Project>(dir)?.file?)
 }
 
 fn safe_child(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -446,5 +497,33 @@ mod tests {
         std::fs::rename(&away, root.join("workshop")).unwrap();
         assert_eq!(scan(&content, &root, None, 0).unwrap().library.len(), 4);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_whether_a_scene_follows_the_mouse() {
+        let dir = std::env::temp_dir().join(format!("wpi-scene-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let package = |json: &str| {
+            let part = |text: &str| [&(text.len() as u32).to_le_bytes(), text.as_bytes()].concat();
+            let n = |n: usize| (n as u32).to_le_bytes().to_vec();
+            let first = [part("a.tex"), n(0), n(3)].concat();
+            let scene = [part("scene.json"), n(3), n(json.len())].concat();
+            let all = [
+                part("PKGV0001"),
+                n(2),
+                first,
+                scene,
+                b"tex".into(),
+                json.into(),
+            ];
+            std::fs::write(dir.join("scene.pkg"), all.concat()).unwrap();
+            has_parallax(&dir)
+        };
+        assert!(package(r#"{"general":{"cameraparallax":true}}"#));
+        assert!(package(r#"{"general":{"cameraparallax":{"value":true}}}"#));
+        assert!(!package(r#"{"general":{"cameraparallax":false}}"#));
+        assert!(!package(r#"{"general":{}}"#));
+        assert!(package("damaged"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

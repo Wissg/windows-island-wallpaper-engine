@@ -5,9 +5,10 @@ const DIR = "$LOCALAPPDATA/WallpaperIsland";
 const EXE = `${DIR}/wallpaper-island.exe`;
 const TIMEOUT = 40_000;
 /** Commands that came after the first helper. The plugin updates by itself, the helper doesn't. */
-const SINCE = { locate: "0.2.0", favorites: "0.3.0", thumbs: "0.3.0", discreet: "0.3.0", screen: "0.3.0", remove: "0.3.0" };
+const SINCE = { locate: "0.2.0", favorites: "0.3.0", thumbs: "0.3.0", discreet: "0.3.0", screen: "0.3.0", remove: "0.3.0",
+	seek: "0.5.0", settings: "0.5.0", set: "0.5.0", restore: "0.5.0" };
 /** The helper this plugin was made with: an older one works, but should be updated. */
-export const HELPER = "0.4.0";
+export const HELPER = "0.5.0";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();
@@ -19,13 +20,14 @@ export const share = (change) => island.state.set({ ...shared(), ...change });
 /**
  * Runs `command` after the ones before it. Resolves to the new status, already
  * shared with the other pages, or to `null` when the helper isn't there.
+ * `value`: an object, for the commands that take one.
  */
-export function run(command) {
+export function run(command, value) {
 	const job = queue.then(async () => {
 		const known = shared().status;
 		if (known && older(known.version, SINCE[command.split(":")[0]])) return { ...known, notice: { key: "outdated", error: true } };
 		try {
-			const status = await launch(command);
+			const status = await launch(command, value);
 			await share({ status, error: null });
 			// Favorites changed here, or it's time to look for changes on Steam.
 			if (status.steam?.due && command !== "favorites") void run("favorites");
@@ -48,9 +50,10 @@ export function older(a, b) {
 	return a.localeCompare(b, "en", { numeric: true }) < 0;
 }
 
-async function launch(command) {
+async function launch(command, value) {
 	const request = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 	const args = [command, "--request", request, "--options", JSON.stringify(island.settings.all())];
+	if (value) args.push("--value", JSON.stringify(value));
 	const end = Date.now() + TIMEOUT;
 	// `false`: it's still busy with another page's command.
 	while (!(await island.apps.launch(EXE, { args, quiet: true }))) {

@@ -138,17 +138,56 @@ section {
 .icon:hover {
 	background: rgba(255, 255, 255, 0.16);
 }
-#bar {
-	height: 3px;
-	border-radius: 2px;
-	background: rgba(255, 255, 255, 0.1);
-	overflow: hidden;
+#seek {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 12px;
 }
-#fill {
-	display: block;
-	height: 100%;
-	background: var(--accent);
-	transform-origin: left;
+#seek input {
+	flex: 1;
+}
+/* As wide as "0:00:00" needs, so the bar doesn't move. */
+#position,
+#duration {
+	min-width: 30px;
+}
+#duration {
+	text-align: right;
+}
+input[type="range"] {
+	--done: 0%;
+	min-width: 0;
+	height: 16px;
+	margin: 0;
+	appearance: none;
+	background: none;
+	cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+	height: 4px;
+	border-radius: 2px;
+	background: linear-gradient(90deg, var(--accent) var(--done), rgba(255, 255, 255, 0.14) 0);
+}
+input[type="range"]::-webkit-slider-thumb {
+	appearance: none;
+	width: 12px;
+	height: 12px;
+	margin-top: -4px;
+	border-radius: 50%;
+	background: #fff;
+}
+input[type="range"]:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+	border-radius: 6px;
+}
+input[type="range"]:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+input[type="range"]:disabled::-webkit-slider-thumb {
+	visibility: hidden;
 }
 #message {
 	display: flex;
@@ -165,9 +204,11 @@ section {
 #message.error {
 	color: var(--island-danger);
 }
-#buttons {
+#buttons,
+#buttons > div {
 	display: flex;
 	justify-content: space-between;
+	gap: 8px;
 }
 .icon {
 	display: grid;
@@ -200,20 +241,30 @@ svg {
 	stroke-linejoin: round;
 }
 
-#lists {
+.page {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
 }
-#lists header {
+.page header {
 	display: flex;
+	align-items: center;
 	gap: 6px;
 }
-#lists header .island-button {
+.page h1 {
+	flex: 1;
+	min-width: 0;
+	margin-left: 6px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.page header .island-button {
 	flex: none;
 	align-self: center;
 }
 .tab {
+	height: 34px;
 	padding: 0 12px;
 	border: 0;
 	border-radius: 11px;
@@ -226,34 +277,36 @@ svg {
 	color: var(--island-text);
 }
 #rows {
-	flex: 1;
-	min-height: 0;
 	display: grid;
 	align-content: start;
 	gap: 4px 8px;
+	list-style: none;
+}
+.scroll {
+	flex: 1;
+	min-height: 0;
 	padding: 2px 4px 14px 0;
 	overflow-y: auto;
-	list-style: none;
 	/* Rows fade out where the list goes on. */
 	mask-image: linear-gradient(#000 calc(100% - 18px), transparent);
 }
 #rows.two {
 	grid-template-columns: 1fr 1fr;
 }
-#rows::-webkit-scrollbar {
+.scroll::-webkit-scrollbar {
 	width: 6px;
 }
-#rows::-webkit-scrollbar-button {
+.scroll::-webkit-scrollbar-button {
 	display: none;
 }
-#rows::-webkit-scrollbar-track {
+.scroll::-webkit-scrollbar-track {
 	background: none;
 }
-#rows::-webkit-scrollbar-thumb {
+.scroll::-webkit-scrollbar-thumb {
 	border-radius: 3px;
 	background: rgba(255, 255, 255, 0.14);
 }
-#rows:hover::-webkit-scrollbar-thumb {
+.scroll:hover::-webkit-scrollbar-thumb {
 	background: rgba(255, 255, 255, 0.28);
 }
 #rows li {
@@ -327,6 +380,176 @@ svg {
 }
 #rows .island-dim {
 	font-size: 12px;
+}
+
+#tiles {
+	flex: 1;
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 8px;
+	padding-bottom: 4px;
+}
+.tile {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	min-width: 0;
+	padding: 8px;
+	border: 0;
+	border-radius: 14px;
+	background: rgba(255, 255, 255, 0.07);
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+.tile:hover {
+	background: rgba(255, 255, 255, 0.14);
+}
+.tile svg {
+	width: 22px;
+	height: 22px;
+}
+.tile[aria-pressed="true"] {
+	background: var(--accent);
+	color: #000;
+}
+.tile:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+#options {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	/* Else a row stays at its minimum when something opens below it. */
+	grid-auto-rows: max-content;
+	align-content: start;
+	gap: 4px 20px;
+	font-size: 12px;
+}
+.option {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 10px;
+	min-width: 0;
+	min-height: 32px;
+}
+.option .label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.option input[type="range"] {
+	flex: none;
+	width: 108px;
+}
+.option output {
+	min-width: 26px;
+	text-align: right;
+}
+.option.heading,
+.option.open {
+	grid-column: 1 / -1;
+}
+.option.heading {
+	padding-top: 4px;
+	color: var(--island-text-dim);
+	font-weight: 600;
+	line-height: 1.4;
+}
+.option input[type="text"] {
+	width: 150px;
+	height: 26px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 8px;
+	background: rgba(255, 255, 255, 0.1);
+	color: inherit;
+	font: inherit;
+}
+.option input[type="text"]:focus {
+	outline: 2px solid var(--accent);
+}
+.switch {
+	position: relative;
+	flex: none;
+	width: 34px;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 10px;
+	background: rgba(255, 255, 255, 0.16);
+	transition: background 0.15s;
+}
+.switch::after {
+	content: "";
+	position: absolute;
+	top: 3px;
+	left: 3px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: #fff;
+	transition: transform 0.15s;
+}
+.switch[aria-checked="true"] {
+	background: var(--accent);
+}
+.switch[aria-checked="true"]::after {
+	transform: translateX(14px);
+}
+.chip,
+.swatch {
+	height: 26px;
+	border: 0;
+	border-radius: 8px;
+	background: rgba(255, 255, 255, 0.1);
+}
+.chip {
+	max-width: 150px;
+	padding: 0 10px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.chip:hover {
+	background: rgba(255, 255, 255, 0.18);
+}
+.chip[aria-pressed="true"] {
+	background: var(--accent);
+	color: #000;
+}
+.swatch {
+	flex: none;
+	width: 40px;
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+/* What a choice or a color opens, below its row. */
+.drawer {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	width: 100%;
+	padding-bottom: 6px;
+}
+.drawer .chip {
+	max-width: none;
+}
+.drawer label {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--island-text-dim);
+}
+.drawer label input[type="range"] {
+	flex: 1;
+	width: auto;
 }
 
 #problem {

@@ -12,9 +12,14 @@ export function holdOf(status) {
 	return null;
 }
 
-/** "4:07", "1:02:30". */
-export function formatLeft(ms) {
-	const seconds = Math.max(0, Math.ceil(ms / 1000));
+/** What is left, "4:07" or "1:02:30": 0:00 only when nothing is. */
+export const formatLeft = (ms) => format(Math.ceil(ms / 1000));
+
+/** A moment in a video. */
+export const formatTime = (ms) => format(Math.floor(ms / 1000));
+
+function format(time) {
+	const seconds = Math.max(0, time);
 	const hours = Math.floor(seconds / 3600);
 	const minutes = Math.floor((seconds % 3600) / 60);
 	const pad = (n) => String(n).padStart(2, "0");
