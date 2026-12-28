@@ -67,8 +67,6 @@ pub struct Options {
     pub unsubscribe: Method,
     /// Seconds.
     pub undo: u64,
-    /// Turn off Windows' own sounds for a moment at each change.
-    pub quiet: bool,
     /// Share favorites with the Steam account.
     #[serde(rename = "steam-favorites")]
     pub steam_favorites: bool,
@@ -94,7 +92,6 @@ impl Default for Options {
             fullscreen: true,
             unsubscribe: Method::Silent,
             undo: 8,
-            quiet: false,
             steam_favorites: true,
             folder: String::new(),
         }
@@ -182,7 +179,7 @@ pub struct Copy {
 }
 
 impl Play {
-    fn from_start(started: u64) -> Self {
+    pub fn from_start(started: u64) -> Self {
         Self {
             started,
             ..Self::default()

@@ -8,7 +8,7 @@ const TIMEOUT = 40_000;
 const SINCE = { locate: "0.2.0", favorites: "0.3.0", thumbs: "0.3.0", discreet: "0.3.0", screen: "0.3.0", remove: "0.3.0",
 	seek: "0.5.0", settings: "0.5.0", set: "0.5.0", restore: "0.5.0" };
 /** The helper this plugin was made with: an older one works, but should be updated. */
-export const HELPER = "0.5.0";
+export const HELPER = "0.5.1";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();

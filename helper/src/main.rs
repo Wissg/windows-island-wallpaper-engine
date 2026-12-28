@@ -6,11 +6,11 @@
 #![windows_subsystem = "windows"]
 
 mod core;
+mod fill;
 mod install;
 mod library;
 mod mp4;
 mod preview;
-mod quiet;
 mod settings;
 mod shuffle;
 mod steam;
@@ -34,7 +34,6 @@ use windows::core::HSTRING;
 use crate::core::{Command, Copy, Core, Desktop, Options, Play, Saved, Video};
 use library::Kind;
 use mp4::Movie;
-use quiet::Quiet;
 use settings::{Changes, Setting, Values, Words};
 use steam::{Config, Engine};
 
@@ -43,9 +42,11 @@ const LIST: usize = 100;
 /// Entries of the list of largest wallpapers.
 const LARGEST: usize = 40;
 /// The largest video that can start elsewhere, and its largest copy: the copy
-/// has to be written before it plays.
+/// takes that much space while it plays.
 const LARGEST_VIDEO: u64 = 2 << 30;
 const LARGEST_COPY: u64 = 3 << 30;
+/// How long to prepare a video: the buttons wait for it.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// Left free on the disk.
 const SPARE: u64 = 2 << 30;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -98,24 +99,9 @@ struct Windows {
     /// What Wallpaper Engine had saved when this started.
     config: Config,
     changes: Changes,
-    /// Whether Windows' own sounds have to be off while the wallpaper changes.
-    hush: bool,
-    quiet: Option<Quiet>,
 }
 
 impl Windows {
-    /// Like `control`, for what makes Wallpaper Engine load a wallpaper.
-    fn load(&mut self, command: impl Fn(&Engine) -> Result<(), steam::ControlError>) -> bool {
-        if self.hush && self.quiet.is_none() {
-            self.quiet = Quiet::start(&self.data);
-        }
-        let done = self.control(command);
-        if let Some(quiet) = &mut self.quiet {
-            quiet.changed();
-        }
-        done
-    }
-
     fn control(&self, command: impl Fn(&Engine) -> Result<(), steam::ControlError>) -> bool {
         self.engine.as_ref().is_some_and(|e| command(e).is_ok())
     }
@@ -191,7 +177,8 @@ fn tidy(data: &Path, saved: &Saved) {
     let used: Vec<String> = saved.screens.iter().enumerate().filter_map(used).collect();
     for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("seek-") && name.ends_with(".mp4") && !used.contains(&name) {
+        let copy = name.replace(".part", ".mp4");
+        if name.starts_with("seek-") && copy.ends_with(".mp4") && !used.contains(&copy) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -209,8 +196,7 @@ impl Desktop for Windows {
         self.engine.as_ref().is_some_and(Engine::is_running)
     }
     fn open(&mut self, screen: usize, id: u64) -> bool {
-        let (monitors, all) = (self.screens[screen].clone(), self.all);
-        let opened = self.load(|e| e.open(id, &monitors, all));
+        let opened = self.control(|e| e.open(id, &self.screens[screen], self.all));
         if opened {
             self.dress(screen, id, false);
         }
@@ -225,7 +211,8 @@ impl Desktop for Windows {
     ) -> Result<Copy, &'static str> {
         let path = self.movie(id).ok_or("cantSeek")?;
         let movie = Movie::read(&path).ok_or("cantSeek")?;
-        let size = movie.size_from(ms);
+        let start = movie.start_at(ms);
+        let size = start.size();
         if size > LARGEST_COPY {
             return Err("tooLarge");
         }
@@ -233,15 +220,24 @@ impl Desktop for Windows {
             return Err("diskFull");
         }
         let slot = playing.map_or(0, |copy| 1 - copy.slot.min(1));
-        // The one before may still be in use.
         let write = |slot: u8| {
             let to = self.data.join(copy_name(screen, slot));
-            movie.write_from(ms, &path, &to).ok().map(|()| (slot, to))
+            // Another process may still be writing to it.
+            let _ = std::fs::remove_file(fill::mark(&to));
+            let _ = std::fs::remove_file(&to);
+            let done = start.write(&path, &to, PATIENCE).map_err(|_| "cantSeek")?;
+            let (done, open) = done.ok_or("tooSlow")?;
+            if !start.is_whole(done) {
+                fill::start(&self.data, (&path, &to), open, ms, done).map_err(|_| "cantSeek")?;
+            }
+            Ok((slot, to))
         };
-        let other = || (playing.is_none()).then(|| write(1 - slot)).flatten();
-        let (slot, file) = write(slot).or_else(other).ok_or("cantSeek")?;
-        let monitors = self.screens[screen].clone();
-        if !self.load(|e| e.open_file(&file, &monitors)) {
+        // The one before may still be in use.
+        let (slot, file) = match write(slot) {
+            Err("cantSeek") if playing.is_none() => write(1 - slot),
+            result => result,
+        }?;
+        if !self.control(|e| e.open_file(&file, &self.screens[screen])) {
             return Err("openFailed");
         }
         self.dress(screen, id, true);
@@ -295,6 +291,11 @@ fn main() {
         install::ask();
         return;
     }
+    let all: Vec<String> = std::env::args().collect();
+    if all[1] == "fill" {
+        fill::run(&all[2..]);
+        return;
+    }
     let Some(args) = args() else {
         std::process::exit(2);
     };
@@ -330,7 +331,6 @@ fn run(args: &Args) -> std::io::Result<()> {
         _ => vec![(0..count).collect()],
     };
     let config = engine.as_ref().and_then(Engine::config);
-    quiet::restore(data);
     let mut desktop = Windows {
         all: screens.iter().any(|s| s.len() == count as usize),
         engine,
@@ -338,8 +338,6 @@ fn run(args: &Args) -> std::io::Result<()> {
         data: data.clone(),
         config: config.unwrap_or_default(),
         changes: store::load(data, settings::FILE),
-        hush: options.quiet,
-        quiet: None,
     };
 
     let mut saved: Saved = store::load(data, "state.json");
@@ -379,13 +377,15 @@ fn run(args: &Args) -> std::io::Result<()> {
             let Some(file) = desktop.config.file(monitors[0]) else {
                 continue;
             };
-            let play = &core.saved.screens[screen].play;
-            let copy = play.copy.filter(|copy| {
-                let name = Path::new(file).file_name().and_then(|n| n.to_str());
-                name == Some(&copy_name(screen, copy.slot))
-            });
-            let id = copy.map(|copy| copy.id).or(steam::workshop_id(file));
-            let new = core.observe(screen, id, copy.is_some(), time);
+            let shown = &core.saved.screens[screen];
+            let name = Path::new(file).file_name().and_then(|n| n.to_str());
+            // Also one that isn't known anymore: it's never someone's own file.
+            let copy = name.is_some_and(|n| n.starts_with("seek-") && n.ends_with(".mp4"));
+            let id = match copy {
+                true => shown.play.copy.map(|c| c.id).or(shown.history.current()),
+                false => steam::workshop_id(file),
+            };
+            let new = core.observe(screen, id, copy, time);
             let shown = &mut core.saved.screens[screen];
             if let Some(id) = shown.history.current()
                 && (new || restarted)
@@ -396,6 +396,19 @@ fn run(args: &Args) -> std::io::Result<()> {
                     shown.play.started = now_ms();
                 }
                 desktop.dress(screen, id, shown.play.copy.is_some());
+            }
+        }
+        for screen in 0..desktop.screens.len() {
+            let shown = &core.saved.screens[screen];
+            // Better from the start than black halfway.
+            if let Some(copy) = shown.play.copy
+                && process.is_some()
+                && !shown.external
+                && fill::is_broken(&data.join(copy_name(screen, copy.slot)))
+                && desktop.open(screen, copy.id)
+            {
+                core.saved.last_open = now_ms();
+                core.saved.screens[screen].play = Play::from_start(now_ms());
             }
         }
         if restarted {

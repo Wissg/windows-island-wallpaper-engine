@@ -6,14 +6,17 @@
 //! encoded again and the original is only read.
 //!
 //! The data is in the new order too: Windows' player stays black when the index
-//! alone jumps back by a lot.
+//! alone jumps back by a lot. The index comes first and the sound is next to its
+//! pictures, so that it can play while the rest is still being copied. In some
+//! originals they are hundreds of megabytes apart.
 //!
 //! A video can only be decoded from a keyframe on. The frames between the last
 //! keyframe and the wanted moment come first, squeezed into almost no time.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// More than any real index: a damaged file must not fill the memory.
 const LARGEST_INDEX: u64 = 256 << 20;
@@ -21,13 +24,20 @@ const LARGEST_INDEX: u64 = 256 << 20;
 const FINE: u32 = 90_000;
 /// Samples that follow each other in the file, in one chunk.
 const CHUNK: u32 = 30;
+/// Large reads: an SSD can be slow with data that was written long ago.
 const BUFFER: usize = 4 << 20;
+/// There is little sound, and it can be between pictures that aren't needed.
+const SOUND_BUFFER: usize = 64 << 10;
+pub const STEP: u64 = 2 << 20;
+/// The sound is this many seconds ahead of its pictures in the data.
+const MARGIN: f64 = 0.25;
+/// Seconds of the video that are there before it plays.
+const AHEAD: f64 = 1.5;
 
 pub struct Movie {
     moov: Vec<u8>,
     /// The box that says what kind of file it is.
     kind: Vec<u8>,
-    len: u64,
     scale: u32,
     video: Track,
     audio: Option<Track>,
@@ -60,31 +70,88 @@ struct Sample {
 struct Placed {
     sample: Sample,
     pts: i64,
-    /// It came before the wanted moment, so its data is in the second part.
-    wrapped: bool,
+    /// Where its data goes, from the start of the data.
+    to: u64,
 }
 
-/// Where the data of the copy comes from: the original from `cut` on, then the
-/// original again until `end`.
-#[derive(Clone, Copy)]
-struct Parts {
-    /// Where the first part goes in the copy.
-    base: u64,
-    cut: u64,
+/// A copy that starts elsewhere.
+pub struct Start {
+    /// Everything before the data.
+    head: Vec<u8>,
+    /// Where the data comes from, in the order of the copy.
+    pieces: Vec<Piece>,
+    /// How much data there is.
     len: u64,
-    end: u64,
+    /// Where each picture and sound ends in the data, and the second when it
+    /// has to be there.
+    needs: Vec<(u64, f64)>,
+    /// Bytes that it plays per second.
+    pub pace: u64,
 }
 
-impl Parts {
-    fn place(&self, p: &Placed) -> u64 {
-        match p.wrapped {
-            true => self.base + (self.len - self.cut) + p.sample.at,
-            false => self.base + p.sample.at - self.cut,
-        }
+struct Piece {
+    from: u64,
+    size: u32,
+    sound: bool,
+}
+
+/// Writes a copy bit by bit.
+pub struct Copier<'a> {
+    start: &'a Start,
+    /// How many pieces are there.
+    pub done: usize,
+    /// One for the pictures and one for the sound: both are read in order.
+    from: [BufReader<File>; 2],
+    /// Where those are.
+    at: [u64; 2],
+    to: File,
+    buffer: Vec<u8>,
+}
+
+impl<'a> Copier<'a> {
+    /// `done`: how many pieces are there already.
+    pub fn new(start: &'a Start, from: &Path, to: File, done: usize) -> io::Result<Self> {
+        let open = |size| io::Result::Ok(BufReader::with_capacity(size, File::open(from)?));
+        let mut copier = Self {
+            start,
+            done,
+            from: [open(BUFFER)?, open(SOUND_BUFFER)?],
+            at: [0; 2],
+            to,
+            buffer: Vec::with_capacity(BUFFER * 2),
+        };
+        let before = start.pieces.iter().take(done).map(|p| u64::from(p.size));
+        let at = start.head.len() as u64 + before.sum::<u64>();
+        copier.to.seek(SeekFrom::Start(at))?;
+        Ok(copier)
     }
 
-    fn size(&self) -> u64 {
-        self.len - self.cut + self.end
+    pub fn is_done(&self) -> bool {
+        self.done >= self.start.pieces.len()
+    }
+
+    /// Copies about `most` bytes; returns how many.
+    pub fn copy(&mut self, most: u64) -> io::Result<u64> {
+        let mut copied = 0;
+        while copied < most && !self.is_done() {
+            let piece = &self.start.pieces[self.done];
+            let i = usize::from(piece.sound);
+            // Keeps what it has read when that is close.
+            self.from[i].seek_relative(piece.from as i64 - self.at[i] as i64)?;
+            let old = self.buffer.len();
+            self.buffer.resize(old + piece.size as usize, 0);
+            self.from[i].read_exact(&mut self.buffer[old..])?;
+            self.at[i] = piece.from + u64::from(piece.size);
+            self.done += 1;
+            copied += u64::from(piece.size);
+            if self.buffer.len() >= BUFFER {
+                self.to.write_all(&self.buffer)?;
+                self.buffer.clear();
+            }
+        }
+        self.to.write_all(&self.buffer)?;
+        self.buffer.clear();
+        Ok(copied)
     }
 }
 
@@ -199,7 +266,6 @@ impl Movie {
         Some(Self {
             moov,
             kind,
-            len,
             scale,
             video,
             audio: audio.filter(|a: &Track| a.all_sync && !a.samples.is_empty()),
@@ -213,77 +279,133 @@ impl Movie {
         ms as u64
     }
 
-    /// The copy that starts at `ms`: what goes before the data, which data, and
-    /// the index that follows it.
-    fn from(&self, ms: u64) -> (Vec<u8>, Parts, Vec<u8>) {
+    /// The copy that starts at `ms`.
+    pub fn start_at(&self, ms: u64) -> Start {
+        let ms = ms.min(self.duration());
         let fine = FINE.div_ceil(self.video.scale);
-        let (video, seconds) = self.video.from(ms, fine);
+        let (mut video, seconds) = self.video.from(ms, fine);
+        let scale = self.video.scale * fine;
         let start = self.video.span().0 as f64 / f64::from(self.video.scale);
-        let audio = self
+        let mut audio = self
             .audio
             .as_ref()
             .map(|a| (a, a.turned(start + ms as f64 / 1000.0, seconds)));
 
-        let placed = || video.iter().chain(audio.iter().flat_map(|(_, (p, _))| p));
-        let part = |wrapped| placed().filter(move |p| p.wrapped == wrapped);
-        let ends = part(true).map(|p| p.sample.at + u64::from(p.sample.size));
-        let mut parts = Parts {
-            base: self.kind.len() as u64 + 16,
-            cut: part(false).map(|p| p.sample.at).min().unwrap_or(0),
-            len: self.len,
-            end: ends.max().unwrap_or(0),
+        // Each sound goes before the picture that is shown just after it.
+        let (mut pieces, mut needs, mut len) = (Vec::new(), Vec::new(), 0);
+        let mut place = |p: &mut Placed, seconds: f64, sound| {
+            p.to = len;
+            len += u64::from(p.sample.size);
+            needs.push((len, seconds));
+            pieces.push(Piece {
+                from: p.sample.at,
+                size: p.sample.size,
+                sound,
+            });
         };
-        if part(false).next().is_none() {
-            parts.cut = self.len;
+        let mut sounds = audio
+            .iter_mut()
+            .flat_map(|(a, (placed, wait))| {
+                let (scale, wait) = (f64::from(a.scale), *wait);
+                placed
+                    .iter_mut()
+                    .map(move |p| (p.pts as f64 / scale + wait, p))
+            })
+            .peekable();
+        for p in &mut video {
+            let seconds = p.pts as f64 / f64::from(scale);
+            while let Some((at, sound)) = sounds.next_if(|(at, _)| *at <= seconds + MARGIN) {
+                place(sound, at, true);
+            }
+            place(p, seconds, false);
         }
-        // A box with a long size.
-        let mut head = self.kind.clone();
-        head.extend(1u32.to_be_bytes());
-        head.extend(b"mdat");
-        head.extend((parts.size() + 16).to_be_bytes());
+        for (at, sound) in sounds {
+            place(sound, at, true);
+        }
 
         let end = (seconds * f64::from(self.scale)).round() as u64;
-        let mut content = Vec::new();
-        if let Some((start, stop)) = find(&self.moov, (8, self.moov.len()), &[b"mvhd"]) {
-            let mut mvhd = self.moov[start..stop].to_vec();
-            set_time(&mut mvhd, None, end);
-            put(&mut content, b"mvhd", &mvhd);
-        }
-        let scale = self.video.scale * fine;
-        let trak = self.video.write(&self.moov, &video, parts, scale, end, 0);
-        put(&mut content, b"trak", &trak);
-        if let Some((audio, (placed, wait))) = &audio {
-            let wait = (wait * f64::from(self.scale)) as u64;
-            let trak = audio.write(&self.moov, placed, parts, audio.scale, end, wait);
+        let index = |base| {
+            let mut content = Vec::new();
+            if let Some((start, stop)) = find(&self.moov, (8, self.moov.len()), &[b"mvhd"]) {
+                let mut mvhd = self.moov[start..stop].to_vec();
+                set_time(&mut mvhd, None, end);
+                put(&mut content, b"mvhd", &mvhd);
+            }
+            let trak = self.video.write(&self.moov, &video, base, scale, end, 0);
             put(&mut content, b"trak", &trak);
+            if let Some((audio, (placed, wait))) = &audio {
+                let wait = (wait * f64::from(self.scale)) as u64;
+                let trak = audio.write(&self.moov, placed, base, audio.scale, end, wait);
+                put(&mut content, b"trak", &trak);
+            }
+            let mut moov = Vec::new();
+            put(&mut moov, b"moov", &content);
+            moov
+        };
+        // It says where the data is, which depends on its own size. That size
+        // is the same wherever the data is.
+        let base = (self.kind.len() + index(0).len() + 16) as u64;
+        let mut head = [&self.kind[..], &index(base)].concat();
+        // A box with a long size.
+        head.extend(1u32.to_be_bytes());
+        head.extend(b"mdat");
+        head.extend((len + 16).to_be_bytes());
+        Start {
+            pace: (len as f64 / seconds.max(0.001)) as u64,
+            head,
+            pieces,
+            len,
+            needs,
         }
-        let mut moov = Vec::new();
-        put(&mut moov, b"moov", &content);
-        (head, parts, moov)
+    }
+}
+
+impl Start {
+    /// The size of the whole copy.
+    pub fn size(&self) -> u64 {
+        self.head.len() as u64 + self.len
     }
 
-    /// How large the copy that starts at `ms` is, without its index.
-    pub fn size_from(&self, ms: u64) -> u64 {
-        self.from(ms.min(self.duration())).1.size()
+    /// How much data has to be there before it plays, when the rest follows at
+    /// `speed` bytes per second.
+    pub fn first(&self, speed: f64) -> u64 {
+        let need = |(end, seconds): &(u64, f64)| {
+            end.saturating_sub(((seconds - AHEAD).max(0.0) * speed) as u64)
+        };
+        self.needs.iter().map(need).max().unwrap_or(0)
     }
 
-    /// Writes the copy that starts at `ms`.
-    pub fn write_from(&self, ms: u64, from: &Path, to: &Path) -> io::Result<()> {
-        let (head, parts, moov) = self.from(ms.min(self.duration()));
-        let (mut from, mut to) = (File::open(from)?, File::create(to)?);
-        to.write_all(&head)?;
-        let mut buffer = vec![0; BUFFER];
-        for (start, end) in [(parts.cut, parts.len), (0, parts.end)] {
-            from.seek(SeekFrom::Start(start))?;
-            let mut left = end - start;
-            while left > 0 {
-                let part = &mut buffer[..left.min(BUFFER as u64) as usize];
-                from.read_exact(part)?;
-                to.write_all(part)?;
-                left -= part.len() as u64;
+    /// Writes as much as it needs to play while the rest follows. The file has
+    /// its full size right away; returns how many pieces are there and the file,
+    /// or `None` when it isn't ready after `patience`.
+    pub fn write(
+        &self,
+        from: &Path,
+        to: &Path,
+        patience: Duration,
+    ) -> io::Result<Option<(usize, File)>> {
+        let mut to = File::create(to)?;
+        to.set_len(self.size())?;
+        to.write_all(&self.head)?;
+        let mut copier = Copier::new(self, from, to, 0)?;
+        let (begin, mut done) = (Instant::now(), 0);
+        while !copier.is_done() {
+            done += copier.copy(STEP)?;
+            let taken = begin.elapsed();
+            // It may get slower.
+            let speed = done as f64 / taken.as_secs_f64().max(0.001) * 0.7;
+            if done >= self.first(speed) {
+                break;
+            }
+            if taken > patience {
+                return Ok(None);
             }
         }
-        to.write_all(&moov)
+        Ok(Some((copier.done, copier.to)))
+    }
+
+    pub fn is_whole(&self, done: usize) -> bool {
+        done >= self.pieces.len()
     }
 }
 
@@ -403,7 +525,7 @@ impl Track {
                 true => rank(&early, sample.pts),
                 false => lead + (sample.pts - wanted) * fine,
             },
-            wrapped: false,
+            to: 0,
         });
 
         // Then what came before. Pictures that others need but that belong
@@ -419,7 +541,7 @@ impl Track {
                 true => turn + (sample.pts - start) * fine,
                 false => total + rank(&spare, sample.pts),
             },
-            wrapped: true,
+            to: 0,
         });
         let total = total + spare.len() as i64;
         let seconds = total as f64 / (f64::from(self.scale) * fine as f64);
@@ -433,16 +555,16 @@ impl Track {
         let (wanted, total) = (units(from), units(seconds));
         let fits: Vec<&Sample> = self.samples.iter().filter(|s| s.pts < total).collect();
         let first = fits.partition_point(|s| s.pts < wanted);
-        let place = |samples: &[&Sample], by: i64, wrapped| {
+        let place = |samples: &[&Sample], by: i64| {
             let place = |s: &&Sample| Placed {
                 sample: **s,
                 pts: s.pts + by,
-                wrapped,
+                to: 0,
             };
             samples.iter().map(place).collect::<Vec<_>>()
         };
-        let mut placed = place(&fits[first..], -wanted, false);
-        placed.extend(place(&fits[..first], total - wanted, true));
+        let mut placed = place(&fits[first..], -wanted);
+        placed.extend(place(&fits[..first], total - wanted));
         let wait = placed.first().map_or(0, |p| p.pts);
         for p in &mut placed {
             p.pts -= wait;
@@ -459,7 +581,7 @@ impl Track {
         &self,
         b: &[u8],
         placed: &[Placed],
-        parts: Parts,
+        base: u64,
         scale: u32,
         end: u64,
         wait: u64,
@@ -482,7 +604,7 @@ impl Track {
         let mut chunks: Vec<[u32; 2]> = Vec::new();
         let mut next = 0;
         for (i, p) in placed.iter().enumerate() {
-            let at = parts.place(p);
+            let at = base + p.to;
             stts.push(match times.get(i + 1) {
                 Some(t) => (t - times[i]) as u32,
                 None => (total - times[i]).clamp(1, i64::from(u32::MAX)) as u32,
@@ -757,7 +879,25 @@ mod tests {
         assert_eq!(shown(&from, &movie.video).0, [0, 2, 1, 3, 4, 6, 5, 7]);
 
         // From the picture shown at 6 s: 4 and 6 have to be decoded before.
-        movie.write_from(6000, &from, &to).unwrap();
+        let start = movie.start_at(6000);
+        assert!(start.first(1e12) < start.first(0.0), "it can play early");
+        let whole = |start: Start| {
+            let done = start.write(&from, &to, Duration::MAX).unwrap();
+            assert!(start.is_whole(done.unwrap().0), "it is small");
+        };
+        whole(start);
+        let quick = std::fs::read(&to).unwrap();
+        // The same in pieces, by several processes.
+        let start = movie.start_at(6000);
+        std::fs::write(&to, &start.head).unwrap();
+        let mut done = 0;
+        while !start.is_whole(done) {
+            let file = File::options().write(true).open(&to).unwrap();
+            let mut copier = Copier::new(&start, &from, file, done).unwrap();
+            copier.copy(70).unwrap();
+            done = copier.done;
+        }
+        assert_eq!(std::fs::read(&to).unwrap(), quick);
         let turned = Movie::read(&to).unwrap();
         let (order, times) = shown(&to, &turned.video);
         assert_eq!(order[..4], [4, 6, 5, 7]);
@@ -774,10 +914,10 @@ mod tests {
         assert!(at.is_sorted(), "{at:?}");
 
         // Again over the same copy, and back to the start.
-        movie.write_from(0, &from, &to).unwrap();
+        whole(movie.start_at(0));
         let start = Movie::read(&to).unwrap();
         assert_eq!(shown(&to, &start.video).0, shown(&from, &movie.video).0);
-        movie.write_from(99_000, &from, &to).unwrap();
+        whole(movie.start_at(99_000));
         assert!(Movie::read(&to).is_some(), "the last picture");
         assert_eq!(std::fs::read(&from).unwrap(), file(), "never changed");
         let _ = std::fs::remove_dir_all(&dir);
@@ -799,8 +939,52 @@ mod tests {
             let at = rng.usize(8..bad.len());
             bad[at] = rng.u8(..);
             if let Some(movie) = Movie::parse(bad, vec![], good.len() as u64) {
-                movie.from(rng.u64(0..9000));
+                movie.start_at(rng.u64(0..9000));
             }
+        }
+    }
+
+    /// `WE_VIDEOS=<workshop folder>`: how much of real videos has to be there first.
+    #[test]
+    #[ignore = "reads the videos of this computer"]
+    fn real_videos_start_quickly() {
+        let root = std::env::var("WE_VIDEOS").unwrap();
+        let mut found = vec![];
+        for dir in std::fs::read_dir(root).unwrap().flatten() {
+            for file in std::fs::read_dir(dir.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let len = file.metadata().unwrap().len();
+                if len > 300 << 20 && file.path().extension().is_some_and(|e| e == "mp4") {
+                    found.push((len, file.path()));
+                }
+            }
+        }
+        for speed in [12e6, 50e6, 120e6] {
+            let (mut waits, mut late) = (vec![], 0);
+            for (_, path) in found.iter().step_by((found.len() / 150).max(1)) {
+                let Some(movie) = Movie::read(path) else {
+                    continue;
+                };
+                for part in [3, 5, 8] {
+                    let start = movie.start_at(movie.duration() * part / 10);
+                    let wait = start.first(speed) as f64 / speed / 2.0;
+                    late += usize::from(wait > 5.0);
+                    waits.push((wait * 1000.0) as u64);
+                }
+            }
+            waits.sort_unstable();
+            let at = |p: usize| waits[(waits.len() - 1) * p / 100];
+            println!(
+                "disk {} MB/s, {} starts: half {} ms, 90% {} ms, 99% {} ms, over 5 s: {late}",
+                speed * 2.0 / 1e6,
+                waits.len(),
+                at(50),
+                at(90),
+                at(99)
+            );
         }
     }
 }
